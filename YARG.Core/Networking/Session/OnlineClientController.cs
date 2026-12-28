@@ -50,6 +50,7 @@ namespace YARG.Core.Networking.Session
             : Math.Clamp(((_totalBulkLibraryChunks - _outboundBulkChunks.Count) * 100) / _totalBulkLibraryChunks, 0, 100);
         public OnlinePeerActivity LocalActivity { get; private set; } = OnlinePeerActivity.InLobby;
         public bool LocalReady { get; private set; } = true;
+        public LiveAudioBroadcastFlags LocalLiveAudioBroadcast { get; private set; } = LiveAudioBroadcastFlags.None;
         public string ActiveDynamicTourId { get; private set; } = string.Empty;
         public string ActiveDynamicTourJson { get; private set; } = string.Empty;
 
@@ -80,6 +81,7 @@ namespace YARG.Core.Networking.Session
         public event Action<SongStartPacket, long>? OnSongStartScheduled; // (packet, localScheduledStartMonoMs)
         public event Action<PlayerTelemetryPacket>? OnBandTelemetryReceived;
         public event Action<InputFrameBatchPacket>? OnRemoteInputBatchReceived;
+        public event Action<LiveAudioFramePacket>? OnRemoteLiveAudioFrameReceived;
         public event Action<BandCriticalEventPacket>? OnCriticalEventReceived;
         public event Action<PauseStatePacket>? OnPauseStateReceived;
         public event Action<SongOutcomePacket>? OnSongOutcomeReceived;
@@ -258,6 +260,13 @@ namespace YARG.Core.Networking.Session
             _transport.Send(NetPeerId.Host, encoded, NetChannel.UnreliableFast);
         }
 
+        public void SendLocalLiveAudioFrame(LiveAudioFramePacket frame)
+        {
+            if (!IsConnected || frame == null || frame.PayloadBytes.Length == 0) return;
+            byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.LiveAudioFrame, frame.Serialize);
+            _transport.Send(NetPeerId.Host, encoded, NetChannel.UnreliableFast);
+        }
+
         public void RequestBandPause(double currentSongTime)
         {
             if (!IsConnected) return;
@@ -281,12 +290,18 @@ namespace YARG.Core.Networking.Session
             _transport.Send(NetPeerId.Host, encoded, NetChannel.ControlReliable);
         }
 
-        public void SendPeerActivity(OnlinePeerActivity activity, bool isReady)
+        public void SendPeerActivity(OnlinePeerActivity activity, bool isReady, LiveAudioBroadcastFlags? liveAudioBroadcast = null)
         {
             LocalActivity = activity;
             LocalReady = isReady;
+            if (liveAudioBroadcast.HasValue) LocalLiveAudioBroadcast = liveAudioBroadcast.Value;
             if (!IsConnected) return;
-            var pkt = new PeerActivityPacket { Activity = activity, IsReady = isReady };
+            var pkt = new PeerActivityPacket
+            {
+                Activity = activity,
+                IsReady = isReady,
+                LiveAudioBroadcast = LocalLiveAudioBroadcast,
+            };
             byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.PeerActivityUpdate, pkt.Serialize);
             _transport.Send(NetPeerId.Host, encoded, NetChannel.ControlReliable);
         }
@@ -522,6 +537,13 @@ namespace YARG.Core.Networking.Session
                 {
                     var batch = InputFrameBatchPacket.Deserialize(ref reader);
                     OnRemoteInputBatchReceived?.Invoke(batch);
+                    break;
+                }
+
+                case OnlinePacketType.LiveAudioFrame:
+                {
+                    var frame = LiveAudioFramePacket.Deserialize(ref reader);
+                    OnRemoteLiveAudioFrameReceived?.Invoke(frame);
                     break;
                 }
 

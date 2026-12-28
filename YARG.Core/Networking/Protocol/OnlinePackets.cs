@@ -119,6 +119,34 @@ namespace YARG.Core.Networking.Protocol
         ClientPauseRequest = 5,
     }
 
+    public enum LiveAudioStreamKind : byte
+    {
+        None = 0,
+        RealGuitar = 1,
+        Vocals = 2,
+    }
+
+    public enum LiveAudioCodecKind : byte
+    {
+        ImaAdpcm4 = 0, // 0.0 ms lookahead, 124 B / 5 ms @ 48 kHz (~220 kbps)
+        Pcm16 = 1,     // 0.0 ms lookahead, 480 B / 5 ms @ 48 kHz (LAN HQ)
+    }
+
+    public enum LiveAudioListenMode : byte
+    {
+        Off = 0,     // Studio Stems Only (default)
+        Mix50 = 1,   // Blend 50% studio stem + live audio
+        Live100 = 2, // Full live audio (auto-ducks studio stem)
+    }
+
+    [Flags]
+    public enum LiveAudioBroadcastFlags : byte
+    {
+        None = 0,
+        RealGuitar = 1 << 0,
+        Vocals = 1 << 1,
+    }
+
     public sealed class NetSeatDescriptor
     {
         public byte SeatId;
@@ -201,6 +229,7 @@ namespace YARG.Core.Networking.Protocol
         public OnlinePeerActivity Activity = OnlinePeerActivity.InLobby;
         public bool IsReady = true;
         public byte PeerBitIndex;
+        public LiveAudioBroadcastFlags LiveAudioBroadcast;
 
         public void Serialize(NetBufferWriter w)
         {
@@ -216,6 +245,7 @@ namespace YARG.Core.Networking.Protocol
             w.WriteByte((byte) Activity);
             w.WriteBool(IsReady);
             w.WriteByte(PeerBitIndex);
+            w.WriteByte((byte) LiveAudioBroadcast);
         }
 
         public static NetPeerSummary Deserialize(ref NetBufferReader r) => new()
@@ -232,6 +262,7 @@ namespace YARG.Core.Networking.Protocol
             Activity = (OnlinePeerActivity) r.ReadByte(),
             IsReady = r.ReadBool(),
             PeerBitIndex = r.ReadByte(),
+            LiveAudioBroadcast = (LiveAudioBroadcastFlags) r.ReadByte(),
         };
     }
 
@@ -1323,17 +1354,59 @@ namespace YARG.Core.Networking.Protocol
     {
         public OnlinePeerActivity Activity;
         public bool IsReady = true;
+        public LiveAudioBroadcastFlags LiveAudioBroadcast;
 
         public void Serialize(NetBufferWriter w)
         {
             w.WriteByte((byte) Activity);
             w.WriteBool(IsReady);
+            w.WriteByte((byte) LiveAudioBroadcast);
         }
 
         public static PeerActivityPacket Deserialize(ref NetBufferReader r) => new()
         {
             Activity = (OnlinePeerActivity) r.ReadByte(),
             IsReady = r.ReadBool(),
+            LiveAudioBroadcast = (LiveAudioBroadcastFlags) r.ReadByte(),
+        };
+    }
+
+    /// <summary>
+    /// Phase C opt-in 5 ms ultra-low-latency live Real Guitar or Vocal audio frame over UnreliableFast.
+    /// Wire size: 16B header + 124B IMA ADPCM = 140 bytes (or 496 bytes for LAN 16-bit PCM).
+    /// </summary>
+    public sealed class LiveAudioFramePacket
+    {
+        public const int MAX_PAYLOAD_BYTES = 480;
+
+        public byte SeatId;
+        public LiveAudioStreamKind StreamKind;
+        public LiveAudioCodecKind Codec;
+        public ushort Sequence;
+        public long SongInputTimeSamples;
+        public byte Flags; // bit 0: VoiceOrSignalActive
+        public byte[] PayloadBytes = Array.Empty<byte>();
+
+        public void Serialize(NetBufferWriter w)
+        {
+            w.WriteByte(SeatId);
+            w.WriteByte((byte) StreamKind);
+            w.WriteByte((byte) Codec);
+            w.WriteUInt16(Sequence);
+            w.WriteInt64(SongInputTimeSamples);
+            w.WriteByte(Flags);
+            w.WriteByteArray(PayloadBytes, MAX_PAYLOAD_BYTES);
+        }
+
+        public static LiveAudioFramePacket Deserialize(ref NetBufferReader r) => new()
+        {
+            SeatId = r.ReadByte(),
+            StreamKind = (LiveAudioStreamKind) r.ReadByte(),
+            Codec = (LiveAudioCodecKind) r.ReadByte(),
+            Sequence = r.ReadUInt16(),
+            SongInputTimeSamples = r.ReadInt64(),
+            Flags = r.ReadByte(),
+            PayloadBytes = r.ReadByteArray(MAX_PAYLOAD_BYTES),
         };
     }
 

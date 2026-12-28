@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using YARG.Core.Engine;
+using YARG.Core.Networking.Audio;
 using YARG.Core.Networking.Discovery;
 using YARG.Core.Networking.Protocol;
 using YARG.Core.Networking.Sync;
@@ -24,6 +25,7 @@ namespace YARG.Core.Networking.Session
             public byte LastBroadcastSyncPercent;
             public OnlinePeerActivity Activity = OnlinePeerActivity.InLobby;
             public bool IsReady = true;
+            public LiveAudioBroadcastFlags LiveAudioBroadcast = LiveAudioBroadcastFlags.None;
             public OnlinePeerLoadPhase LoadPhase = OnlinePeerLoadPhase.Idle;
             public bool WagerOptIn;
             public long LastClientPauseRequestMs = -60000;
@@ -71,6 +73,7 @@ namespace YARG.Core.Networking.Session
         private string _activeDynamicTourJson = string.Empty;
         private OnlinePeerActivity _hostActivity = OnlinePeerActivity.InLobby;
         private bool _hostIsReady = true;
+        private LiveAudioBroadcastFlags _hostLiveAudioBroadcast = LiveAudioBroadcastFlags.None;
 
         public OnlineHostController(INetworkTransport transport)
         {
@@ -118,6 +121,7 @@ namespace YARG.Core.Networking.Session
         public event Action<SongStartPacket>? OnAuthoritativeSongStart;
         public event Action<PlayerTelemetryPacket>? OnTelemetryUpdated;
         public event Action<InputFrameBatchPacket>? OnRemoteInputBatchReceived;
+        public event Action<LiveAudioFramePacket>? OnRemoteLiveAudioFrameReceived;
         public event Action<BandCriticalEventPacket>? OnCriticalEvent;
         public event Action<PauseStatePacket>? OnPauseStateChanged;
         public event Action<SongOutcomePacket>? OnAllPeersSongCompleted;
@@ -275,16 +279,18 @@ namespace YARG.Core.Networking.Session
             DrainOutboundBulkQueues();
         }
 
-        public void SetHostActivity(OnlinePeerActivity activity, bool? isReady = null)
+        public void SetHostActivity(OnlinePeerActivity activity, bool? isReady = null, LiveAudioBroadcastFlags? liveAudioBroadcast = null)
         {
             bool ready = isReady ?? _hostIsReady;
-            if (_hostActivity == activity && _hostIsReady == ready)
+            var audioFlags = liveAudioBroadcast ?? _hostLiveAudioBroadcast;
+            if (_hostActivity == activity && _hostIsReady == ready && _hostLiveAudioBroadcast == audioFlags)
             {
                 return;
             }
 
             _hostActivity = activity;
             _hostIsReady = ready;
+            _hostLiveAudioBroadcast = audioFlags;
             for (int i = 0; i < _hostSeats.Count; i++)
             {
                 _hostSeats[i].IsReady = ready;
@@ -292,6 +298,9 @@ namespace YARG.Core.Networking.Session
 
             BroadcastLobbyState();
         }
+
+        public void SetHostLiveAudioBroadcast(LiveAudioBroadcastFlags flags) =>
+            SetHostActivity(_hostActivity, _hostIsReady, flags);
 
         private static List<byte[]> BuildDynamicTourChunkPackets(string tourId, string json)
         {
@@ -492,13 +501,29 @@ namespace YARG.Core.Networking.Session
                 BaseStartServerMonoMs = _transport.MonotonicTimeMs + Math.Max(250, maxRttMs + 120),
             };
 
-            short hostOffset = _plannedPeerTimelineOffsetsMs.TryGetValue(NetPeerId.Host.Value, out var ho) ? ho : (short) 0;
+            // Compute automatic Phase C Performer-Lead / Rhythm-Anchor timeline offsets when live audio broadcast is opted in
+            var audioInfos = new List<PeerAudioBroadcastInfo>(1 + _peers.Count)
+            {
+                new(NetPeerId.Host.Value, 0, _hostLiveAudioBroadcast),
+            };
+            foreach (var p in _peers.Values)
+            {
+                audioInfos.Add(new PeerAudioBroadcastInfo(p.PeerId.Value, _transport.GetRttMs(p.PeerId), p.LiveAudioBroadcast));
+            }
+
+            var plannedOffsets = LiveAudioStaggerPlanner.ComputePeerTimelineOffsets(audioInfos);
+
+            short hostOffset = _plannedPeerTimelineOffsetsMs.TryGetValue(NetPeerId.Host.Value, out var ho)
+                ? ho
+                : (plannedOffsets.TryGetValue(NetPeerId.Host.Value, out var autoHo) ? autoHo : (short) 0);
             maxTimelineOffsetMs = Math.Max(maxTimelineOffsetMs, hostOffset);
             startPacket.PeerTimelineOffsets.Add(new PeerTimelineOffsetEntry(NetPeerId.Host.Value, hostOffset));
 
             foreach (var p in _peers.Values)
             {
-                short pOff = _plannedPeerTimelineOffsetsMs.TryGetValue(p.PeerId.Value, out var po) ? po : (short) 0;
+                short pOff = _plannedPeerTimelineOffsetsMs.TryGetValue(p.PeerId.Value, out var po)
+                    ? po
+                    : (plannedOffsets.TryGetValue(p.PeerId.Value, out var autoPo) ? autoPo : (short) 0);
                 maxTimelineOffsetMs = Math.Max(maxTimelineOffsetMs, pOff);
                 startPacket.PeerTimelineOffsets.Add(new PeerTimelineOffsetEntry(p.PeerId.Value, pOff));
             }
@@ -580,6 +605,17 @@ namespace YARG.Core.Networking.Session
             }
 
             byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.InputFrameBatch, batch.Serialize);
+            _transport.Broadcast(encoded, NetChannel.UnreliableFast);
+        }
+
+        public void SubmitHostLiveAudioFrame(LiveAudioFramePacket frame)
+        {
+            if (Phase != OnlineLobbyPhase.InGameplay || frame == null || frame.PayloadBytes.Length == 0)
+            {
+                return;
+            }
+
+            byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.LiveAudioFrame, frame.Serialize);
             _transport.Broadcast(encoded, NetChannel.UnreliableFast);
         }
 
@@ -1142,6 +1178,7 @@ namespace YARG.Core.Networking.Session
                 Activity = _hostActivity,
                 IsReady = _hostIsReady,
                 PeerBitIndex = 0,
+                LiveAudioBroadcast = _hostLiveAudioBroadcast,
             });
 
             foreach (var p in _peers.Values)
@@ -1160,6 +1197,7 @@ namespace YARG.Core.Networking.Session
                     Activity = p.Activity,
                     IsReady = p.IsReady,
                     PeerBitIndex = (byte) Math.Clamp(p.PeerBitIndex, 0, 7),
+                    LiveAudioBroadcast = p.LiveAudioBroadcast,
                 });
             }
 
@@ -1340,6 +1378,7 @@ namespace YARG.Core.Networking.Session
                     var act = PeerActivityPacket.Deserialize(ref reader);
                     state.Activity = act.Activity;
                     state.IsReady = act.IsReady;
+                    state.LiveAudioBroadcast = act.LiveAudioBroadcast;
                     for (int i = 0; i < state.Seats.Count; i++)
                     {
                         state.Seats[i].IsReady = act.IsReady;
@@ -1419,6 +1458,18 @@ namespace YARG.Core.Networking.Session
                     // Zero-copy relay to all other connected peers + notify Host's local gameplay renderer
                     _transport.Broadcast(payload, NetChannel.UnreliableFast, exclude: peer);
                     OnRemoteInputBatchReceived?.Invoke(batch);
+                    break;
+                }
+
+                case OnlinePacketType.LiveAudioFrame:
+                {
+                    if (Phase != OnlineLobbyPhase.InGameplay) break;
+                    var frame = LiveAudioFramePacket.Deserialize(ref reader);
+                    if (!OwnsSeat(state, frame.SeatId)) break;
+
+                    // Zero-copy relay to all other connected peers + deliver to Host's local live mixer
+                    _transport.Broadcast(payload, NetChannel.UnreliableFast, exclude: peer);
+                    OnRemoteLiveAudioFrameReceived?.Invoke(frame);
                     break;
                 }
 
