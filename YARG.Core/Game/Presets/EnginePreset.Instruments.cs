@@ -135,6 +135,7 @@ namespace YARG.Core.Game
                     HopoLeniency = HopoLeniency,
                     StrumLeniency = StrumLeniency,
                     StrumLeniencySmall = StrumLeniencySmall,
+                    SustainDropLeniency = SustainDropLeniency,
                     HitWindow = HitWindow.Copy(),
                     SoloTaps = SoloTaps,
                     NoStarPowerOverlap = NoStarPowerOverlap,
@@ -284,11 +285,13 @@ namespace YARG.Core.Game
                     HitPercentM = HitPercentM,
                     HitPercentH = HitPercentH,
                     HitPercentX = HitPercentX,
+                    PercussionHitWindow = PercussionHitWindow,
                 };
             }
 
             public VocalsEngineParameters Create(float[] starMultiplierThresholds, float[] soloBonusStarMultiplierThresholds, Difficulty difficulty,
-                float updatesPerSecond, bool singToActivateStarPower)
+                float updatesPerSecond, bool singToActivateStarPower, int partyVocalsMicCount = 1,
+                Instrument partyVocalsChartSource = Instrument.Harmony)
             {
                 // Hit window is in semitones (max. difference between correct pitch and sung pitch).
                 var (pitchWindow, hitPercent, pointsPerPhrase) = difficulty switch
@@ -314,7 +317,7 @@ namespace YARG.Core.Game
                     hitPercent,
                     updatesPerSecond,
                     singToActivateStarPower,
-                    pointsPerPhrase);
+                    pointsPerPhrase, partyVocalsMicCount, partyVocalsChartSource);
             }
         }
 
@@ -361,6 +364,7 @@ namespace YARG.Core.Game
                     NoStarPowerOverlap = NoStarPowerOverlap,
                     ChordStaggerWindow = ChordStaggerWindow,
                     FatFingerWindow = FatFingerWindow,
+                    SustainDropLeniency = SustainDropLeniency,
                     EnableLanes = EnableLanes,
                     ReleaseKeysCanHitNotes = ReleaseKeysCanHitNotes,
                     HitWindow = HitWindow.Copy(),

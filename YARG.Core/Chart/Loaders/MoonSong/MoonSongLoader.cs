@@ -514,7 +514,7 @@ namespace YARG.Core.Chart
             GameMode.ProGuitar => MoonChart.GameMode.ProGuitar,
             GameMode.ProKeys => MoonChart.GameMode.ProKeys,
 
-            GameMode.Vocals => MoonChart.GameMode.Vocals,
+            GameMode.Vocals or GameMode.PartyVocals => MoonChart.GameMode.Vocals,
 
             _ => throw new NotImplementedException($"Unhandled game mode {mode}!")
         };
@@ -531,6 +531,7 @@ namespace YARG.Core.Chart
             Instrument.SixFretCoopGuitar => MoonSong.MoonInstrument.GHLiveCoop,
             Instrument.SixFretBass       => MoonSong.MoonInstrument.GHLiveBass,
             Instrument.SixFretRhythm     => MoonSong.MoonInstrument.GHLiveRhythm,
+            Instrument.SixLaneKeys       => MoonSong.MoonInstrument.GHLiveKeys,
 
             Instrument.FourLaneDrums or
             Instrument.FiveLaneDrums or

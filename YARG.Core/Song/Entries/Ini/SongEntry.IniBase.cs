@@ -93,24 +93,6 @@ namespace YARG.Core.Song
         internal string HarmonyChartFileName => _harmonyChartFileName;
 
         public override DateTime GetLastWriteTime() { return _chartLastWrite; }
-        public override DateTime GetLastModifiedTime()
-        {
-            // Packed SNG/YARGSONG entries use the package itself as the chart file.
-            if (File.Exists(_location))
-            {
-                return File.GetLastWriteTime(_location);
-            }
-
-            foreach (var chart in CHART_FILE_TYPES)
-            {
-                if (chart.Format == _chartFormat)
-                {
-                    return File.GetLastWriteTime(Path.Combine(_location, chart.Filename));
-                }
-            }
-
-            return base.GetLastModifiedTime();
-        }
 
         protected abstract FixedArray<byte>? GetChartData(string filename);
 
@@ -511,6 +493,7 @@ namespace YARG.Core.Song
                 Instrument.SixFretBass        => ScanSixFret (ref parts.SixFretBass,                  ref container, difficulty),
                 Instrument.SixFretRhythm      => ScanSixFret (ref parts.SixFretRhythm,                ref container, difficulty),
                 Instrument.SixFretCoopGuitar  => ScanSixFret (ref parts.SixFretCoopGuitar,            ref container, difficulty),
+                Instrument.SixLaneKeys        => ScanSixFret (ref parts.SixLaneKeys,                  ref container, difficulty),
                 Instrument.FourLaneDrums      => ScanDrums   (ref parts.FourLaneDrums, ref drumsType, ref container, difficulty),
                 _ => false,
             };
@@ -839,6 +822,11 @@ namespace YARG.Core.Song
             if (modifiers.Extract("diff_guitar_coop_ghl", out intensity))
             {
                 parts.SixFretCoopGuitar.Intensity = (sbyte) intensity;
+            }
+
+            if (modifiers.Extract("diff_keys_ghl", out intensity))
+            {
+                parts.SixLaneKeys.Intensity = (sbyte) intensity;
             }
 
             if (modifiers.Extract("diff_keys", out intensity))

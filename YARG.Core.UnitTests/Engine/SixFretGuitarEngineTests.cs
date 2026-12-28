@@ -5,6 +5,7 @@ using YARG.Core.Engine;
 using YARG.Core.Engine.Guitar;
 using YARG.Core.Engine.Guitar.Engines;
 using YARG.Core.Input;
+using static YARG.Core.UnitTests.Engine.SixFretTestHelpers;
 
 namespace YARG.Core.UnitTests.Engine;
 
@@ -292,18 +293,6 @@ public class SixFretGuitarEngineTests : EngineTester
     }
 
     [Test]
-    public void Chord_WithLowerAnchor_B1_Anchors_B2_W3()
-    {
-        // HOPO chords allow anchoring (B1 fret 1 anchors chord B2+W3)
-        var engine = CreateSixFretEngine();
-        var note = CreateSixFretChordNote(
-            new[] { SixFretGuitarFret.Black2, SixFretGuitarFret.White3 },
-            GuitarNoteType.Hopo);
-        engine.SetButtonMask(Mask(GuitarAction.Black1Fret, GuitarAction.Black2Fret, GuitarAction.White3Fret));
-        Assert.That(engine.CanBeHit(note), Is.True);
-    }
-
-    [Test]
     public void Chord_B3_Cannot_Anchor_W2_W3_Chord()
     {
         // B3 (fret 3) as anchor for chord W2+W3 (lowest fret 2) should fail
@@ -316,15 +305,14 @@ public class SixFretGuitarEngineTests : EngineTester
     }
 
     [Test]
-    public void Chord_Hopo_WithLowerAnchor()
+    public void Chord_Hopo_WithLowerAnchor_ShouldNotWork()
     {
-        // HOPO chord with lower anchor should work
         var engine = CreateSixFretEngine();
         var note = CreateSixFretChordNote(
             new[] { SixFretGuitarFret.Black2, SixFretGuitarFret.White3 },
             GuitarNoteType.Hopo);
         engine.SetButtonMask(Mask(GuitarAction.Black1Fret, GuitarAction.Black2Fret, GuitarAction.White3Fret));
-        Assert.That(engine.CanBeHit(note), Is.True);
+        Assert.That(engine.CanBeHit(note), Is.False);
     }
 
     #endregion
@@ -643,20 +631,6 @@ public class SixFretGuitarEngineTests : EngineTester
 
     #region Test helpers
 
-    /// <summary>
-    /// Converts fret buttons into an int button mask.
-    /// </summary>
-    private static int Mask(params GuitarAction[] frets)
-    {
-        var mask = 0;
-        foreach (var fret in frets)
-        {
-            mask |= 1 << (int) fret;
-        }
-
-        return mask;
-    }
-
     private static TestSixFretGuitarEngine CreateSixFretEngine()
     {
         var firstNote = CreateSixFretNote(SixFretGuitarFret.Black1, GuitarNoteType.Strum);
@@ -705,22 +679,6 @@ public class SixFretGuitarEngineTests : EngineTester
             parent.AddChildNote(child);
         }
         return parent;
-    }
-
-    private static void LinkNotes(params GuitarNote[] notes)
-    {
-        for (int i = 0; i < notes.Length; i++)
-        {
-            if (i > 0)
-            {
-                notes[i].PreviousNote = notes[i - 1];
-            }
-
-            if (i < notes.Length - 1)
-            {
-                notes[i].NextNote = notes[i + 1];
-            }
-        }
     }
 
     private static SyncTrack CreateSyncTrack()

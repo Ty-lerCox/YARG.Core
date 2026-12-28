@@ -42,7 +42,7 @@ namespace YARG.Core.Engine.Guitar.Engines
 
             if (NoteIndex < Notes.Count)
             {
-                IsStarPowerInputActive = CanStarPowerActivate && !IsStarPowerInputActive;
+                IsStarPowerInputActive = true;
 
                 var note = Notes[NoteIndex];
 
@@ -260,6 +260,13 @@ namespace YARG.Core.Engine.Guitar.Engines
             {
                 bool isFirstNoteInWindow = i == NoteIndex;
                 var note = Notes[i];
+
+                // A previous strum can leave HasTapped set. Wait for the scheduled bot
+                // update so an early tap can't cut a sustain on an arbitrary frame.
+                if (IsBot && CurrentTime < note.Time)
+                {
+                    break;
+                }
 
                 if (note.WasFullyHitOrMissed())
                 {
@@ -486,6 +493,12 @@ namespace YARG.Core.Engine.Guitar.Engines
 
         protected override void HitNote(GuitarNote note)
         {
+            if (note.WasHit || note.WasMissed)
+            {
+                base.HitNote(note);
+                return;
+            }
+
             // Defines whether solo tapping is allowed
             // Only if SoloTaps engine parameter is set, solo is active, and no non-solo buttons are pressed
             bool SoloTapAllowed = EngineParameters.SoloTaps && (IsSoloActive || note.IsSoloStart) && !StandardButtonHeld;
@@ -506,14 +519,33 @@ namespace YARG.Core.Engine.Guitar.Engines
 
             StrumLeniencyTimer.Disable(CurrentTime, early: true);
 
-            for(int i = 0; i < ActiveSustains.Count; i++)
+            // Do this to prevent star updates from double-counting these sustain points
+            // Sustains will be unconditionally updated immediately after this anyway, which will replace this value
+            EngineStats.PendingScore = 0;
+
+            for (int i = 0; i < ActiveSustains.Count; i++)
             {
-                var sustainNote = ActiveSustains[i].Note;
+                ref var sustain = ref ActiveSustains[i];
+                var sustainNote = sustain.Note;
 
                 var sustainMask = sustainNote.IsDisjoint ? sustainNote.DisjointMask : sustainNote.NoteMask;
                 if ((sustainMask & note.NoteMask) != 0)
                 {
-                    EndSustain(i, true, CurrentTick >= sustainNote.TickEnd);
+                    bool isBurst = IsSustainBursted(sustainNote);
+                    bool isEndOfSustain = CurrentTick >= sustainNote.TickEnd;
+
+                    if (!sustain.HasFinishedScoring)
+                    {
+                        if (isBurst || isEndOfSustain)
+                        {
+                            sustain.HasFinishedScoring = true;
+                        }
+
+                        CommitSustainPoints(ref sustain, isBurst || isEndOfSustain ? sustainNote.TickEnd : CurrentTick);
+                    }
+
+                    EndSustain(i, true, isEndOfSustain);
+                    i--;
                 }
             }
 

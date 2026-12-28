@@ -15,6 +15,8 @@ namespace YARG.Core.Engine
         // Max number of measures that SP will last when draining
         // SP draining is done based on measures
         protected const int STAR_POWER_MAX_MEASURES = 8;
+        protected const int STAR_POWER_MAX_BEATS = STAR_POWER_MAX_MEASURES * 4;
+        protected const double STAR_POWER_GAIN_FACTOR = STAR_POWER_MAX_BEATS / (double) (STAR_POWER_MAX_BEATS - 2); // - 2 for leniency
 
         // Beat fraction to use for the sustain burst threshold
         protected const int SUSTAIN_BURST_FRACTION = 4;
@@ -194,6 +196,10 @@ namespace YARG.Core.Engine
             return SyncTrack.TimeToTick(time);
         }
 
+        internal double EarliestHitOffset => BaseParameters.HitWindow.GetFrontEnd(BaseParameters.HitWindow.MaxWindow);
+
+        internal double LatestHitOffset => BaseParameters.HitWindow.GetBackEnd(BaseParameters.HitWindow.MaxWindow);
+
         public void Update(double time)
         {
             YargLogger.LogFormatTrace("---- Starting update loop with time {0} ----", time);
@@ -206,7 +212,7 @@ namespace YARG.Core.Engine
             // Update to the given time
             if (InputQueue.Count > 0)
             {
-                YargLogger.LogWarning("Input queue was not fully cleared!");
+                YargLogger.LogTrace("Input queue was not fully cleared!");
             }
 
             YargLogger.LogFormatTrace("Running frame update at {0}", time);
@@ -221,7 +227,7 @@ namespace YARG.Core.Engine
                 // Stop here if the inputs are in the future
                 if (input.Time > time)
                 {
-                    YargLogger.LogFormatWarning(
+                    YargLogger.LogFormatTrace(
                         "Queued input is in the future! Time being updated to: {0}, input time: {1}", time, input.Time);
                     break;
                 }
@@ -253,7 +259,7 @@ namespace YARG.Core.Engine
                 {
                     if (InputQueue.Count > 0)
                     {
-                        YargLogger.LogWarning(
+                        YargLogger.LogTrace(
                             "Input queue was not fully cleared! Remaining inputs are possibly in the future");
                     }
 
@@ -402,7 +408,14 @@ namespace YARG.Core.Engine
 
                 UpdateStarPower();
 
+                // A phrase can make Star Power available during hit processing. Score the
+                // earning note first, then honor a held input at the same timestamp.
+                bool wasReady = CanStarPowerActivate;
                 UpdateHitLogic(time);
+                if (!wasReady)
+                {
+                    ActivateNewlyReadyStarPower();
+                }
             } while (ReRunHitLogic);
         }
 
@@ -458,6 +471,19 @@ namespace YARG.Core.Engine
         }
 
 
+        internal EngineManager.EngineContainer? BandContainer { get; set; }
+
+        protected void AddBandBonus(int points)
+        {
+            if (BandContainer == null)
+            {
+                BaseStats.BandBonusScore += BaseStats.BandBonusMultiplier * points;
+                return;
+            }
+
+            BandContainer.AddBandBonus(points);
+        }
+
         public void UpdateBandMultiplier(int multiplier)
         {
             BaseStats.BandMultiplier = multiplier;
@@ -466,6 +492,29 @@ namespace YARG.Core.Engine
         public double GetStarPowerBarAmount()
         {
             return BaseStats.StarPowerTickAmount / (double) TicksPerFullSpBar;
+        }
+
+        /// <summary>
+        /// Predicts when whammy gain will first round Star Power up to at least half a bar.
+        /// The prediction is made from the simulated amount and remainder at
+        /// <paramref name="maxWhammyTick"/>, so it does not move with the frame boundary at which
+        /// queued updates happened to be generated.
+        /// </summary>
+        internal static double CalculateStarPowerHalfBarTime(SyncTrack syncTrack, uint maxWhammyTick,
+            uint simulatedSpTickAmount, double whammyTickRemainder, uint ticksPerHalfSpBar)
+        {
+            if (simulatedSpTickAmount <= ticksPerHalfSpBar)
+            {
+                return syncTrack.TickToTime(maxWhammyTick);
+            }
+
+            // CalculateStarPowerGain uses Math.Round and carries the fractional remainder across
+            // updates, so StarPowerTickAmount reaches ticksPerHalfSpBar on the first tick whose
+            // unrounded total is at least ticksPerHalfSpBar - 0.5.
+            double excess = (long) simulatedSpTickAmount - ticksPerHalfSpBar + whammyTickRemainder + 0.5;
+            long ticksBeforeMax = Math.Max(0L, (long) Math.Floor(excess / STAR_POWER_GAIN_FACTOR));
+            uint crossingTick = (uint) Math.Max(0L, (long) maxWhammyTick - ticksBeforeMax);
+            return syncTrack.TickToTime(crossingTick);
         }
 
         protected void ActivateStarPower()
@@ -496,6 +545,8 @@ namespace YARG.Core.Engine
             YargLogger.LogFormatTrace("Activated at SP tick {0}, ends at SP tick {1}. Start time: {2}, End time: {3}",
                 StarPowerTickActivationPosition, StarPowerTickEndPosition, StarPowerActivationTime, StarPowerEndTime);
 
+            RebaseSustains(CurrentTick);
+
             BaseStats.IsStarPowerActive = true;
 
             UpdateMultiplier();
@@ -507,6 +558,8 @@ namespace YARG.Core.Engine
         {
             YargLogger.LogFormatTrace("Star Power ended at {0} (tick: {1})", CurrentTime,
                 StarPowerTickPosition);
+
+            RebaseSustains(CurrentTick);
 
             BaseStats.IsStarPowerActive = false;
 
@@ -635,10 +688,25 @@ namespace YARG.Core.Engine
             OnComboReset?.Invoke();
         }
 
+        private void ActivateNewlyReadyStarPower()
+        {
+            if (IsStarPowerInputActive && CanStarPowerActivate && !BaseStats.IsStarPowerActive)
+            {
+                ActivateStarPower();
+            }
+        }
+
         public void AwardUnisonBonus()
         {
+            // Participants have already advanced to the unison decision time. Waiting for
+            // their next update would make activation depend on the rendering frame rate.
+            bool wasReady = CanStarPowerActivate;
             GainStarPower(TicksPerQuarterSpBar);
             OnUnisonBonusAwarded?.Invoke();
+            if (!wasReady)
+            {
+                ActivateNewlyReadyStarPower();
+            }
         }
 
         public void AwardCodaBonus(bool success)
