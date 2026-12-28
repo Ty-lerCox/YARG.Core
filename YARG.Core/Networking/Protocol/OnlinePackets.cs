@@ -14,6 +14,8 @@ namespace YARG.Core.Networking.Protocol
         public const int MAX_TOTAL_SEATS = 8;
         public const int MAX_LIBRARY_CHUNK_ENTRIES = 36; // <= ~1,120 bytes (safely under 1280B Tailscale MTU)
         public const int DEFAULT_TELEMETRY_HZ = 20;
+        public const int INPUT_BATCH_SEND_HZ = 30; // ~33 ms cadence with rolling ~160 ms redundancy
+        public const double INPUT_REDUNDANCY_WINDOW_SEC = 0.16;
         public const uint LAN_BEACON_MAGIC = 0x46534C42; // "FSLB"
     }
 
@@ -695,6 +697,7 @@ namespace YARG.Core.Networking.Protocol
         public int[] StarThresholds = new int[6];
         public EngineManager.EngineContainer.ChartStarPowerPresence StarPowerPresence;
         public List<uint> UnisonPhraseStartTicks = new();
+        public byte CapoDrop;
 
         public void Serialize(NetBufferWriter w)
         {
@@ -708,6 +711,7 @@ namespace YARG.Core.Networking.Protocol
             int uCount = Math.Min(UnisonPhraseStartTicks.Count, 128);
             w.WriteUInt16((ushort) uCount);
             for (int i = 0; i < uCount; i++) w.WriteUInt32(UnisonPhraseStartTicks[i]);
+            w.WriteByte(CapoDrop);
         }
 
         public static SeatLoadStarInfo Deserialize(ref NetBufferReader r)
@@ -717,6 +721,7 @@ namespace YARG.Core.Networking.Protocol
             info.StarPowerPresence = (EngineManager.EngineContainer.ChartStarPowerPresence) r.ReadByte();
             int uCount = r.ReadUInt16();
             for (int i = 0; i < uCount; i++) info.UnisonPhraseStartTicks.Add(r.ReadUInt32());
+            info.CapoDrop = r.ReadByte();
             return info;
         }
     }
@@ -767,12 +772,25 @@ namespace YARG.Core.Networking.Protocol
         }
     }
 
+    public readonly struct SeatCapoEntry
+    {
+        public readonly byte SeatId;
+        public readonly byte CapoDrop;
+
+        public SeatCapoEntry(byte seatId, byte capoDrop)
+        {
+            SeatId = seatId;
+            CapoDrop = capoDrop;
+        }
+    }
+
     public sealed class SongStartPacket
     {
         public Guid RunId;
         public long BaseStartServerMonoMs;
         public int[] AuthoritativeBandStarThresholds = new int[6];
         public List<PeerTimelineOffsetEntry> PeerTimelineOffsets = new();
+        public List<SeatCapoEntry> SeatCapoDrops = new();
 
         public short GetOffsetForPeer(int peerId)
         {
@@ -781,6 +799,19 @@ namespace YARG.Core.Networking.Protocol
                 if (PeerTimelineOffsets[i].PeerId == peerId)
                 {
                     return PeerTimelineOffsets[i].TimelineOffsetMs;
+                }
+            }
+
+            return 0;
+        }
+
+        public byte GetCapoDropForSeat(byte seatId)
+        {
+            for (int i = 0; i < SeatCapoDrops.Count; i++)
+            {
+                if (SeatCapoDrops[i].SeatId == seatId)
+                {
+                    return SeatCapoDrops[i].CapoDrop;
                 }
             }
 
@@ -802,6 +833,13 @@ namespace YARG.Core.Networking.Protocol
                 w.WriteInt32(PeerTimelineOffsets[i].PeerId);
                 w.WriteInt16(PeerTimelineOffsets[i].TimelineOffsetMs);
             }
+
+            w.WriteByte((byte) Math.Min(SeatCapoDrops.Count, 16));
+            for (int i = 0; i < SeatCapoDrops.Count && i < 16; i++)
+            {
+                w.WriteByte(SeatCapoDrops[i].SeatId);
+                w.WriteByte(SeatCapoDrops[i].CapoDrop);
+            }
         }
 
         public static SongStartPacket Deserialize(ref NetBufferReader r)
@@ -816,6 +854,93 @@ namespace YARG.Core.Networking.Protocol
             for (int i = 0; i < count; i++)
             {
                 pkt.PeerTimelineOffsets.Add(new PeerTimelineOffsetEntry(r.ReadInt32(), r.ReadInt16()));
+            }
+
+            int capoCount = r.ReadByte();
+            for (int i = 0; i < capoCount; i++)
+            {
+                pkt.SeatCapoDrops.Add(new SeatCapoEntry(r.ReadByte(), r.ReadByte()));
+            }
+
+            return pkt;
+        }
+    }
+
+    /// <summary>
+    /// Phase B sequenced GameInput item (20 bytes on wire: exact Time, Action, bit-preserved RawValue).
+    /// Covers all 9 YARG GameModes: 5F/6F Guitar, 4L/5L/Elite Drums, Pro/5L Keys, Vocals/Harmonies, Real Guitar/Bass.
+    /// </summary>
+    public readonly struct SequencedNetInput
+    {
+        public readonly uint InputSeq;
+        public readonly double Time;
+        public readonly int Action;
+        public readonly int RawValue;
+
+        public SequencedNetInput(uint inputSeq, double time, int action, int rawValue)
+        {
+            InputSeq = inputSeq;
+            Time = time;
+            Action = action;
+            RawValue = rawValue;
+        }
+
+        public void Serialize(NetBufferWriter w)
+        {
+            w.WriteUInt32(InputSeq);
+            w.WriteDouble(Time);
+            w.WriteInt32(Action);
+            w.WriteInt32(RawValue);
+        }
+
+        public static SequencedNetInput Deserialize(ref NetBufferReader r) =>
+            new(r.ReadUInt32(), r.ReadDouble(), r.ReadInt32(), r.ReadInt32());
+    }
+
+    /// <summary>
+    /// Phase B rolling-redundancy GameInput batch sent over UnreliableFast (<= 976 bytes, safely under 1280B Tailscale MTU).
+    /// </summary>
+    public sealed class InputFrameBatchPacket
+    {
+        public const int MAX_INPUTS_PER_BATCH = 48; // 14B header + 48 * 20B = 974 bytes max
+
+        public byte SeatId;
+        public ushort BatchSeq;
+        public ushort Generation; // Incremented on pause/rewind reset so stale pre-rewind packets are discarded
+        public double ConfirmedFrontierTime;
+        public List<SequencedNetInput> Inputs = new();
+
+        public void Serialize(NetBufferWriter w)
+        {
+            w.WriteByte(SeatId);
+            w.WriteUInt16(BatchSeq);
+            w.WriteUInt16(Generation);
+            w.WriteDouble(ConfirmedFrontierTime);
+            int count = Math.Min(Inputs.Count, MAX_INPUTS_PER_BATCH);
+            w.WriteByte((byte) count);
+            for (int i = 0; i < count; i++)
+            {
+                Inputs[i].Serialize(w);
+            }
+        }
+
+        public static InputFrameBatchPacket Deserialize(ref NetBufferReader r)
+        {
+            var pkt = new InputFrameBatchPacket
+            {
+                SeatId = r.ReadByte(),
+                BatchSeq = r.ReadUInt16(),
+                Generation = r.ReadUInt16(),
+                ConfirmedFrontierTime = r.ReadDouble(),
+            };
+            int count = Math.Min((int) r.ReadByte(), MAX_INPUTS_PER_BATCH);
+            if (count > 0)
+            {
+                pkt.Inputs.Capacity = count;
+                for (int i = 0; i < count; i++)
+                {
+                    pkt.Inputs.Add(SequencedNetInput.Deserialize(ref r));
+                }
             }
 
             return pkt;

@@ -79,6 +79,7 @@ namespace YARG.Core.Networking.Session
         public event Action<LoadSongCommandPacket>? OnLoadSongCommandReceived;
         public event Action<SongStartPacket, long>? OnSongStartScheduled; // (packet, localScheduledStartMonoMs)
         public event Action<PlayerTelemetryPacket>? OnBandTelemetryReceived;
+        public event Action<InputFrameBatchPacket>? OnRemoteInputBatchReceived;
         public event Action<BandCriticalEventPacket>? OnCriticalEventReceived;
         public event Action<PauseStatePacket>? OnPauseStateReceived;
         public event Action<SongOutcomePacket>? OnSongOutcomeReceived;
@@ -248,6 +249,13 @@ namespace YARG.Core.Networking.Session
             if (!IsConnected) return;
             byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.BandCriticalEvent, evt.Serialize);
             _transport.Send(NetPeerId.Host, encoded, NetChannel.CriticalEvent);
+        }
+
+        public void SendLocalInputBatch(InputFrameBatchPacket batch)
+        {
+            if (!IsConnected || batch == null) return;
+            byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.InputFrameBatch, batch.Serialize);
+            _transport.Send(NetPeerId.Host, encoded, NetChannel.UnreliableFast);
         }
 
         public void RequestBandPause(double currentSongTime)
@@ -507,6 +515,13 @@ namespace YARG.Core.Networking.Session
                     }
 
                     OnBandTelemetryReceived?.Invoke(tel);
+                    break;
+                }
+
+                case OnlinePacketType.InputFrameBatch:
+                {
+                    var batch = InputFrameBatchPacket.Deserialize(ref reader);
+                    OnRemoteInputBatchReceived?.Invoke(batch);
                     break;
                 }
 

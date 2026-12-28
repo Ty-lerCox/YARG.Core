@@ -117,6 +117,7 @@ namespace YARG.Core.Networking.Session
         public event Action<int>? OnLibraryIntersectionUpdated;
         public event Action<SongStartPacket>? OnAuthoritativeSongStart;
         public event Action<PlayerTelemetryPacket>? OnTelemetryUpdated;
+        public event Action<InputFrameBatchPacket>? OnRemoteInputBatchReceived;
         public event Action<BandCriticalEventPacket>? OnCriticalEvent;
         public event Action<PauseStatePacket>? OnPauseStateChanged;
         public event Action<SongOutcomePacket>? OnAllPeersSongCompleted;
@@ -509,6 +510,14 @@ namespace YARG.Core.Networking.Session
                 var info = _hostLoadStarInfos[i];
                 allSeatThresholds.Add(new OnlineSeatStarThresholds(info.StarThresholds, info.StarPowerPresence));
                 UnisonTracker.RegisterSeatPhrases(info.SeatId, info.UnisonPhraseStartTicks);
+                if (info.CapoDrop > 0)
+                {
+                    startPacket.SeatCapoDrops.Add(new SeatCapoEntry(info.SeatId, info.CapoDrop));
+                    for (int s = 0; s < _hostSeats.Count; s++)
+                    {
+                        if (_hostSeats[s].SeatId == info.SeatId) _hostSeats[s].CapoDrop = info.CapoDrop;
+                    }
+                }
             }
 
             foreach (var p in _peers.Values)
@@ -518,6 +527,14 @@ namespace YARG.Core.Networking.Session
                     var info = p.LoadStarInfos[i];
                     allSeatThresholds.Add(new OnlineSeatStarThresholds(info.StarThresholds, info.StarPowerPresence));
                     UnisonTracker.RegisterSeatPhrases(info.SeatId, info.UnisonPhraseStartTicks);
+                    if (info.CapoDrop > 0)
+                    {
+                        startPacket.SeatCapoDrops.Add(new SeatCapoEntry(info.SeatId, info.CapoDrop));
+                        for (int s = 0; s < p.Seats.Count; s++)
+                        {
+                            if (p.Seats[s].SeatId == info.SeatId) p.Seats[s].CapoDrop = info.CapoDrop;
+                        }
+                    }
                 }
             }
 
@@ -553,6 +570,24 @@ namespace YARG.Core.Networking.Session
         public void SubmitHostCriticalEvent(BandCriticalEventPacket evt)
         {
             ProcessCriticalEvent(NetPeerId.Host, evt);
+        }
+
+        public void SubmitHostInputBatch(InputFrameBatchPacket batch)
+        {
+            if (Phase != OnlineLobbyPhase.InGameplay || batch == null)
+            {
+                return;
+            }
+
+            byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.InputFrameBatch, batch.Serialize);
+            _transport.Broadcast(encoded, NetChannel.UnreliableFast);
+        }
+
+        public int GetPeerRttMs(int peerId)
+        {
+            if (peerId == NetPeerId.Host.Value) return 0;
+            var id = new NetPeerId(peerId);
+            return _peers.ContainsKey(id) ? _transport.GetRttMs(id) : 0;
         }
 
         public void HostPauseSong(double songTime)
@@ -1370,6 +1405,18 @@ namespace YARG.Core.Networking.Session
                         }
                     }
 
+                    break;
+                }
+
+                case OnlinePacketType.InputFrameBatch:
+                {
+                    if (Phase != OnlineLobbyPhase.InGameplay) break;
+                    var batch = InputFrameBatchPacket.Deserialize(ref reader);
+                    if (!OwnsSeat(state, batch.SeatId)) break;
+
+                    // Zero-copy relay to all other connected peers + notify Host's local gameplay renderer
+                    _transport.Broadcast(payload, NetChannel.UnreliableFast, exclude: peer);
+                    OnRemoteInputBatchReceived?.Invoke(batch);
                     break;
                 }
 
