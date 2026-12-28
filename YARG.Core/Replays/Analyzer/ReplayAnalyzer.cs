@@ -400,7 +400,12 @@ namespace YARG.Core.Replays.Analyzer
                     var notes = _chart.GetProGuitarTrack(profile.CurrentInstrument)
                         .GetDifficulty(profile.CurrentDifficulty).Clone();
                     profile.ApplyModifiers(notes, _chart.SyncTrack);
-                    return manager.Register((ProGuitarEngine)engine, notes, _chart, rockMeterPreset);
+                    return manager.Register(
+                        engine: (ProGuitarEngine)engine,
+                        instrumentDifficulty: notes,
+                        chart: _chart,
+                        rockMeterPreset: rockMeterPreset,
+                        engineTimeOffset: engineTimeOffset);
                 }
                 case GameMode.ProKeys:
                 {
