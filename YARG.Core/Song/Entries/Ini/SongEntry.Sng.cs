@@ -394,7 +394,7 @@ namespace YARG.Core.Song
             return entry;
         }
 
-        public static SngEntry ForceDeserialize(string baseDirectory, ref FixedArrayStream stream, CacheReadStrings strings)
+        public static SngEntry ForceDeserialize(string baseDirectory, ref FixedArrayStream stream, CacheReadStrings strings, bool refreshRealGuitarLink = true)
         {
             string relative = stream.ReadString();
             string location = Path.Combine(baseDirectory, relative);
@@ -403,7 +403,10 @@ namespace YARG.Core.Song
             var format = CHART_FILE_TYPES[stream.ReadByte()].Format;
             var entry = new SngEntry(version, location, in lastWrite, format);
             entry.Deserialize(ref stream, strings);
-            entry.RefreshRealGuitarLink();
+            if (refreshRealGuitarLink)
+            {
+                entry.RefreshRealGuitarLink();
+            }
             return entry;
         }
     }

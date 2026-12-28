@@ -491,7 +491,7 @@ namespace YARG.Core.Song
             return entry;
         }
 
-        public static UnpackedIniEntry ForceDeserialize(string baseDirectory, ref FixedArrayStream stream, CacheReadStrings strings)
+        public static UnpackedIniEntry ForceDeserialize(string baseDirectory, ref FixedArrayStream stream, CacheReadStrings strings, bool refreshRealGuitarLink = true)
         {
             string directory = Path.Combine(baseDirectory, stream.ReadString());
             ref readonly var chart = ref CHART_FILE_TYPES[stream.ReadByte()];
@@ -503,7 +503,10 @@ namespace YARG.Core.Song
 
             var entry = new UnpackedIniEntry(directory, in chartLastWrite, in iniLastWrite, chart.Format, chartFileName, in ultraStar);
             entry.Deserialize(ref stream, strings);
-            entry.RefreshRealGuitarLink();
+            if (refreshRealGuitarLink)
+            {
+                entry.RefreshRealGuitarLink();
+            }
             return entry;
         }
     }

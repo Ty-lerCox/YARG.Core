@@ -297,7 +297,7 @@ namespace YARG.Core.Song
             return entry;
         }
 
-        public static PackedRBCONEntry ForceDeserialize(List<CONFileListing>? listings, in AbridgedFileInfo conInfo, string nodeName, ref FixedArrayStream stream, CacheReadStrings strings)
+        public static PackedRBCONEntry ForceDeserialize(List<CONFileListing>? listings, in AbridgedFileInfo conInfo, string nodeName, ref FixedArrayStream stream, CacheReadStrings strings, bool refreshRealGuitarLink = true)
         {
             var entry = new PackedRBCONEntry(conInfo, nodeName)
             {
@@ -318,7 +318,10 @@ namespace YARG.Core.Song
                 listings.FindListing(genPath + ".milo_xbox", out entry._miloListing);
                 listings.FindListing(genPath + "_keep.png_xbox", out entry._imgListing);
             }
-            entry.RefreshRealGuitarLink();
+            if (refreshRealGuitarLink)
+            {
+                entry.RefreshRealGuitarLink();
+            }
             return entry;
         }
     }
