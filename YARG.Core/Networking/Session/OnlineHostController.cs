@@ -474,6 +474,11 @@ namespace YARG.Core.Networking.Session
 
         public void HostPauseSong(double songTime)
         {
+            if (Phase != OnlineLobbyPhase.InGameplay)
+            {
+                return;
+            }
+
             var pkt = new PauseStatePacket
             {
                 Action = PauseActionKind.Pause,
@@ -487,6 +492,11 @@ namespace YARG.Core.Networking.Session
 
         public void HostResumeSong(double songTime)
         {
+            if (Phase != OnlineLobbyPhase.InGameplay)
+            {
+                return;
+            }
+
             int maxRtt = 0;
             foreach (var p in _peers.Values) maxRtt = Math.Max(maxRtt, _transport.GetRttMs(p.PeerId));
 
@@ -546,6 +556,13 @@ namespace YARG.Core.Networking.Session
             byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.NoticeToast, pkt.Serialize);
             _transport.Broadcast(encoded, NetChannel.ControlReliable);
             OnNotice?.Invoke(pkt.Message, pkt.IsWarning);
+        }
+
+        private void SendNoticeToPeer(NetPeerId peer, string message, bool isWarning)
+        {
+            var pkt = new NoticeToastPacket { IsWarning = isWarning, Message = message ?? string.Empty };
+            byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.NoticeToast, pkt.Serialize);
+            _transport.Send(peer, encoded, NetChannel.ControlReliable);
         }
 
         public List<NetSeatDescriptor> GetAllSeatsSnapshot()
@@ -676,8 +693,9 @@ namespace YARG.Core.Networking.Session
                     _transport.Broadcast(relay, NetChannel.CriticalEvent, exclude: senderPeer);
                     OnCriticalEvent?.Invoke(evt);
 
-                    // If activating SP while any seat is failed, trigger authoritative BandReviveBroadcast!
-                    if (evt.ParamInt != 0 && AnySeatCurrentlyFailed())
+                    // If activating SP while any seat is failed (and NoFail is OFF), trigger authoritative BandReviveBroadcast!
+                    bool noFailActive = ActiveRunCommand != null && !ActiveRunCommand.ForceNoSafetyNet && ActiveRunCommand.NoFailMode != 0;
+                    if (!noFailActive && evt.ParamInt != 0 && AnySeatCurrentlyFailed())
                     {
                         TriggerBandRevive(evt.SeatId, evt.SongInputTime);
                     }
@@ -707,6 +725,12 @@ namespace YARG.Core.Networking.Session
 
                 case BandCriticalEventKind.PlayerFailed:
                 {
+                    bool noFailActive = ActiveRunCommand != null && !ActiveRunCommand.ForceNoSafetyNet && ActiveRunCommand.NoFailMode != 0;
+                    if (noFailActive)
+                    {
+                        break;
+                    }
+
                     if (_liveSeatTelemetry.TryGetValue(evt.SeatId, out var snap))
                     {
                         snap.Flags |= TelemetryFlags.IsFailed;
@@ -1229,7 +1253,16 @@ namespace YARG.Core.Networking.Session
                     if (req.Action == PauseActionKind.ClientPauseRequest && Phase == OnlineLobbyPhase.InGameplay)
                     {
                         long now = _transport.MonotonicTimeMs;
-                        if (AllowClientPause && now - state.LastClientPauseRequestMs >= CLIENT_PAUSE_COOLDOWN_MS)
+                        if (!AllowClientPause)
+                        {
+                            SendNoticeToPeer(peer, "Host has disabled guest band pauses.", isWarning: true);
+                        }
+                        else if (now - state.LastClientPauseRequestMs < CLIENT_PAUSE_COOLDOWN_MS)
+                        {
+                            int remSec = (int) Math.Ceiling((CLIENT_PAUSE_COOLDOWN_MS - (now - state.LastClientPauseRequestMs)) / 1000.0);
+                            SendNoticeToPeer(peer, $"Band pause on cooldown ({remSec}s left).", isWarning: true);
+                        }
+                        else
                         {
                             state.LastClientPauseRequestMs = now;
                             var pause = new PauseStatePacket
@@ -1240,6 +1273,7 @@ namespace YARG.Core.Networking.Session
                                 PauseSongTime = req.PauseSongTime,
                             };
                             BroadcastPauseState(pause);
+                            BroadcastNotice($"{state.DisplayName} paused the band.", isWarning: false);
                         }
                     }
 
