@@ -22,7 +22,7 @@ namespace YARG.Core.Engine
 
         private void AddBandBonus(EngineContainer player, int points)
         {
-            if (_allEngines.Count < 2)
+            if (_allEngines.Count + _externalBandMemberCount < 2)
             {
                 return;
             }
@@ -33,7 +33,7 @@ namespace YARG.Core.Engine
 
         private void RecordStarPowerChange(EngineContainer source, int countChange)
         {
-            if (_allEngines.Count < 2)
+            if (_allEngines.Count + _externalBandMemberCount < 2)
             {
                 return;
             }
@@ -48,6 +48,11 @@ namespace YARG.Core.Engine
             foreach (var player in _allEngines)
             {
                 slowestPlayerTime = Math.Min(slowestPlayerTime, player.CurrentInputTime);
+            }
+
+            if (_externalBandMemberCount > 0 && slowestPlayerTime < double.MaxValue)
+            {
+                slowestPlayerTime -= ONLINE_BAND_BONUS_RETENTION_SECONDS;
             }
 
             _bandBonusTimeline.DiscardBefore(slowestPlayerTime);

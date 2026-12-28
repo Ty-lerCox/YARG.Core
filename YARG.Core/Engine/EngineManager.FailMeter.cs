@@ -180,7 +180,7 @@ namespace YARG.Core.Engine
 
             _lastUpdateTime = currentTime;
 
-            if (Happiness <= HAPPINESS_FAIL_THRESHOLD && !_noFail)
+            if (!_useOnlineAuthoritativeHappiness && Happiness <= HAPPINESS_FAIL_THRESHOLD && !_noFail)
             {
                 OnSongFailed?.Invoke();
                 return true;
@@ -220,6 +220,16 @@ namespace YARG.Core.Engine
 
         private float GetAverageHappiness()
         {
+            if (_useOnlineAuthoritativeHappiness)
+            {
+                return _onlineAuthoritativeHappiness;
+            }
+
+            if (_allEngines.Count == 0)
+            {
+                return 1.0f;
+            }
+
             float happiness = 0.0f;
             foreach (var engine in _allEngines)
             {

@@ -247,6 +247,7 @@ namespace YARG.Core.Engine
             _previousHappiness = 100f;
             _bandBonusTimeline.Clear();
             _starpowerCount = 0;
+            _remoteStarPowerCount = 0;
             _activeCodaCount = 0;
             _happinessAdjustment = 0f;
             _lastUpdateTime = 0f;
@@ -330,7 +331,7 @@ namespace YARG.Core.Engine
 
         private void RecalculateBandState()
         {
-            int activeSpCount = 0;
+            int activeSpCount = _remoteStarPowerCount;
             for (int i = 0; i < _allEngines.Count; i++)
             {
                 var engine = _allEngines[i];
