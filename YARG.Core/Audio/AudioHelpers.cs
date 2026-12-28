@@ -40,6 +40,21 @@ namespace YARG.Core.Audio
             SongStem.Rhythm,
         };
 
+        /// <summary>
+        /// Returns true for melodic/pitched song stems that should be pitch-shifted when runtime
+        /// song transposition is active, leaving drums, crowd, and sound effects unshifted.
+        /// </summary>
+        public static bool IsPitchedStem(SongStem stem)
+        {
+            return stem is SongStem.Song
+                or SongStem.Guitar
+                or SongStem.Bass
+                or SongStem.Rhythm
+                or SongStem.Keys
+                or SongStem.Vocals
+                or SongStem.Preview;
+        }
+
         public static SongStem GetStemFromName(string stem)
         {
             return stem.ToLowerInvariant() switch

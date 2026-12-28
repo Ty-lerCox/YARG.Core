@@ -494,7 +494,7 @@ namespace YARG.Core.Audio
             }
         }
 
-        public static StemMixer? CreateMixer(string name, float speed, double mixerVolume, bool clampStemVolume, bool normalize)
+        public static StemMixer? CreateMixer(string name, float speed, double mixerVolume, bool clampStemVolume, bool normalize, int transposeSemitones = 0)
         {
             lock (_instanceLock)
             {
@@ -502,7 +502,9 @@ namespace YARG.Core.Audio
                 {
                     throw new NotInitializedException();
                 }
-                return _instance.CreateMixer(name, speed, mixerVolume, clampStemVolume: clampStemVolume, normalize: normalize);
+                return transposeSemitones == 0
+                    ? _instance.CreateMixer(name, speed, mixerVolume, clampStemVolume: clampStemVolume, normalize: normalize)
+                    : _instance.CreateMixer(name, speed, mixerVolume, clampStemVolume: clampStemVolume, normalize: normalize, transposeSemitones: transposeSemitones);
             }
         }
 

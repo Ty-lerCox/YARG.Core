@@ -50,6 +50,9 @@ namespace YARG.Core.Chart.RealGuitar
         /// <summary>How well the tab lined up with the song when it was linked (0..1), for information only.</summary>
         public double? AutoOffsetConfidence;
 
+        /// <summary>Optional default runtime song key shift in semitones (-6..+6) when no user override is saved.</summary>
+        public int? DefaultTranspose;
+
         /// <summary>The folder the link file lives in.</summary>
         public string SongFolder = string.Empty;
 
@@ -123,6 +126,11 @@ namespace YARG.Core.Chart.RealGuitar
                 if (offset != null && offset.Type is JTokenType.Float or JTokenType.Integer)
                     link.Offset = (double) offset;
 
+                var defaultTranspose = root["defaultTranspose"];
+                if (defaultTranspose != null && defaultTranspose.Type is JTokenType.Integer or JTokenType.Float)
+                    link.DefaultTranspose = Math.Clamp((int) Math.Round((double) defaultTranspose),
+                        RealGuitarTranspose.MIN_SEMITONES, RealGuitarTranspose.MAX_SEMITONES);
+
                 if (link.Source.Length == 0 || (!link.HasGuitar && !link.HasBass && !link.HasRhythm))
                 {
                     YargLogger.LogWarning($"{path} needs a source and at least one of guitar, rhythm or bass. Ignoring it.");
@@ -155,6 +163,9 @@ namespace YARG.Core.Chart.RealGuitar
                 root["timeScale"] = Math.Round(TimeScale, 7);
             if (AutoOffsetConfidence.HasValue)
                 root["autoOffsetConfidence"] = Math.Round(AutoOffsetConfidence.Value, 2);
+            if (DefaultTranspose.HasValue)
+                root["defaultTranspose"] = Math.Clamp(DefaultTranspose.Value,
+                    RealGuitarTranspose.MIN_SEMITONES, RealGuitarTranspose.MAX_SEMITONES);
 
             File.WriteAllText(GetPath(SongFolder), root.ToString(Formatting.Indented));
         }

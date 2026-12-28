@@ -94,6 +94,16 @@ namespace YARG.Core.Song
         protected bool _realGuitarFromOther;
         public bool RealGuitarFromOther => HasRealGuitarLink && _realGuitarFromOther;
 
+        /// <summary>Optional default runtime song key shift from realguitar.json (-6..+6 semitones).</summary>
+        public int? RealGuitarDefaultTranspose { get; private set; }
+
+        /// <summary>Loads this song's current realguitar.json link metadata if present.</summary>
+        public RealGuitarLink? TryLoadRealGuitarLink()
+        {
+            string? folder = RealGuitarLinkFolder;
+            return folder != null ? RealGuitarLink.TryLoad(folder) : null;
+        }
+
         /// <summary>
         /// The folder holding this song's realguitar.json: the song folder itself, or the companion folder beside a
         /// packed song (.sng or CON). Null for songs that can't link a real guitar chart.
@@ -107,6 +117,7 @@ namespace YARG.Core.Song
             _linkedProBass = PartValues.Default;
             _linkedProGuitarRhythm = PartValues.Default;
             _realGuitarFromOther = false;
+            RealGuitarDefaultTranspose = null;
 
             string? folder = RealGuitarLinkFolder;
             if (folder == null)
@@ -120,6 +131,7 @@ namespace YARG.Core.Song
                 // No link, or an old-style link (no longer supported)
                 return;
             }
+            RealGuitarDefaultTranspose = link.DefaultTranspose;
             _realGuitarFromOther = !RealGuitarArrangementFile.IsGuitarProSource(
                 RealGuitarArrangementFile.ReadSource(link.SourcePath));
 
@@ -420,10 +432,10 @@ namespace YARG.Core.Song
 
                 Instrument.EliteDrums => _parts.EliteDrums,
 
-                Instrument.ProGuitar_17Fret => _parts.ProGuitar_17Fret,
-                Instrument.ProGuitar_22Fret => _parts.ProGuitar_22Fret,
+                Instrument.ProGuitar_17Fret => _parts.ProGuitar_17Fret.IsActive() ? _parts.ProGuitar_17Fret : _linkedProGuitarRhythm,
+                Instrument.ProGuitar_22Fret => _parts.ProGuitar_22Fret.IsActive() ? _parts.ProGuitar_22Fret : _linkedProGuitar,
                 Instrument.ProBass_17Fret   => _parts.ProBass_17Fret,
-                Instrument.ProBass_22Fret   => _parts.ProBass_22Fret,
+                Instrument.ProBass_22Fret   => _parts.ProBass_22Fret.IsActive() ? _parts.ProBass_22Fret : _linkedProBass,
 
                 Instrument.ProKeys => _parts.ProKeys,
 

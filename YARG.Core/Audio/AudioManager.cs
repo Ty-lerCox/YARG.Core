@@ -72,6 +72,9 @@ namespace YARG.Core.Audio
 
         protected internal abstract StemMixer? CreateMixer(string name, float speed, double volume, bool clampStemVolume, bool normalize);
 
+        protected internal virtual StemMixer? CreateMixer(string name, float speed, double volume, bool clampStemVolume, bool normalize, int transposeSemitones)
+            => CreateMixer(name, speed, volume, clampStemVolume, normalize);
+
         protected internal abstract List<InputDeviceInfo> GetAllInputDevices();
 
         protected internal abstract MicDevice? CreateInputDevice(InputDeviceInfo device);

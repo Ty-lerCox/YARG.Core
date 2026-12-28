@@ -49,6 +49,9 @@ namespace YARG.Core.Song
     {
         public abstract SongChart? LoadChart();
         public abstract StemMixer? LoadAudio(float speed, double volume, bool enableCensoring, params SongStem[] ignoreStems);
+
+        public virtual StemMixer? LoadAudio(float speed, double volume, bool enableCensoring, int transposeSemitones, params SongStem[] ignoreStems)
+            => LoadAudio(speed, volume, enableCensoring, ignoreStems);
         public abstract StemMixer? LoadPreviewAudio(float speed, bool enableCensoring);
         public abstract YARGImage? LoadAlbumData();
         public abstract BackgroundResult? LoadBackground(bool enableCensoring, bool excludeYarground = false);

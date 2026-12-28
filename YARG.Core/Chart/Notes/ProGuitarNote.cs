@@ -8,7 +8,7 @@ namespace YARG.Core.Chart
         public ProGuitarNoteFlags ProFlags;
 
         public int String   { get; }
-        public int Fret     { get; }
+        public int Fret     { get; private set; }
 
         public ProGuitarNoteType Type { get; set; }
 
@@ -100,6 +100,37 @@ namespace YARG.Core.Chart
         {
             _proFlags |= flags;
             ProFlags |= flags;
+        }
+
+        /// <summary>
+        /// Lowers fretted neck positions (Fret, SlideToFret, AnchorFret) by <paramref name="capoDrop"/>
+        /// when Smart Capo Subtraction moves a song's capo closer to the nut. Open strings (Fret == 0)
+        /// stay open at the new effective capo position.
+        /// </summary>
+        public void ApplyCapoDrop(int capoDrop)
+        {
+            if (capoDrop <= 0)
+            {
+                return;
+            }
+
+            foreach (var note in AllNotes)
+            {
+                if (note.Fret > 0)
+                {
+                    note.Fret = Math.Max(0, note.Fret - capoDrop);
+                }
+
+                if (note.SlideToFret > 0)
+                {
+                    note.SlideToFret = Math.Max(0, note.SlideToFret - capoDrop);
+                }
+
+                if (note.AnchorFret > 0)
+                {
+                    note.AnchorFret = Math.Max(1, note.AnchorFret - capoDrop);
+                }
+            }
         }
 
         public override void AddChildNote(ProGuitarNote note)

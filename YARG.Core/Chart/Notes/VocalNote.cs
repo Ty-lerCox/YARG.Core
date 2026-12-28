@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace YARG.Core.Chart
@@ -23,7 +24,7 @@ namespace YARG.Core.Chart
         /// The MIDI pitch of the note, as a float.
         /// -1 means the note is unpitched.
         /// </summary>
-        public float Pitch { get; }
+        public float Pitch { get; private set; }
 
         /// <summary>
         /// The octave of the vocal pitch.
@@ -238,6 +239,29 @@ namespace YARG.Core.Chart
         public void RemovePercussionChildNotes()
         {
             _childNotes.RemoveAll(e => e.Type == VocalNoteType.Percussion);
+        }
+
+        /// <summary>
+        /// Transposes pitched lyrical notes and pitch-slide child notes by <paramref name="semitones"/>,
+        /// clamped to [<paramref name="minPitch"/>, <paramref name="maxPitch"/>]. Never touches phrases,
+        /// percussion hits, or unpitched talkies (Pitch &lt; 0).
+        /// </summary>
+        internal void TransposePitch(int semitones, HashSet<VocalNote> visited, float minPitch = 36f, float maxPitch = 84f)
+        {
+            if (semitones == 0 || !visited.Add(this))
+            {
+                return;
+            }
+
+            if (!IsPhrase && !IsPercussion && !IsNonPitched && Pitch >= 0f)
+            {
+                Pitch = Math.Clamp(Pitch + semitones, minPitch, maxPitch);
+            }
+
+            foreach (var child in _childNotes)
+            {
+                child.TransposePitch(semitones, visited, minPitch, maxPitch);
+            }
         }
 
         /// <summary>

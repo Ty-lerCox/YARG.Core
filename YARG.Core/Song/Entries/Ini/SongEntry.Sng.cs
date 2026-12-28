@@ -31,6 +31,9 @@ namespace YARG.Core.Song
         }
 
         public override StemMixer? LoadAudio(float speed, double volume, bool enableCensoring, params SongStem[] ignoreStems)
+            => LoadAudio(speed, volume, enableCensoring, transposeSemitones: 0, ignoreStems);
+
+        public override StemMixer? LoadAudio(float speed, double volume, bool enableCensoring, int transposeSemitones, params SongStem[] ignoreStems)
         {
             using var sngFile = SngFile.TryLoadFromFile(_location, false);
             if (!sngFile.IsLoaded)
@@ -39,7 +42,7 @@ namespace YARG.Core.Song
                 return null;
             }
 
-            return CreateAudioMixer(speed, volume, sngFile, enableCensoring, ignoreStems);
+            return CreateAudioMixer(speed, volume, sngFile, enableCensoring, transposeSemitones, ignoreStems);
         }
 
         public override StemMixer? LoadPreviewAudio(float speed, bool enableCensoring)
@@ -67,7 +70,7 @@ namespace YARG.Core.Song
                 }
             }
 
-            return CreateAudioMixer(speed, 0, sngFile, enableCensoring, SongStem.Crowd);
+            return CreateAudioMixer(speed, 0, sngFile, enableCensoring, 0, SongStem.Crowd);
         }
 
         public override YARGImage? LoadAlbumData()
@@ -249,11 +252,11 @@ namespace YARG.Core.Song
             return data;
         }
 
-        private StemMixer? CreateAudioMixer(float speed, double volume, in SngFile sngFile, bool enableCensoring, params SongStem[] ignoreStems)
+        private StemMixer? CreateAudioMixer(float speed, double volume, in SngFile sngFile, bool enableCensoring, int transposeSemitones, params SongStem[] ignoreStems)
         {
             bool clampStemVolume = GlobalAudioHandler.CLAMPED_AUDIO_SOURCES.Contains(_metadata.Source.ToLowerInvariant());
             var mixer = GlobalAudioHandler.CreateMixer(ToString(), speed, volume, clampStemVolume: clampStemVolume,
-                normalize: true);
+                normalize: true, transposeSemitones: transposeSemitones);
             if (mixer == null)
             {
                 YargLogger.LogError("Failed to create mixer");

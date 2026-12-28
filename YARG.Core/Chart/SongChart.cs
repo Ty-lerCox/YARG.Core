@@ -625,5 +625,48 @@ namespace YARG.Core.Chart
 
             return null;
         }
+
+        /// <summary>
+        /// Shifts all pitched vocal and harmony MIDI note targets (plus vocal scroll range shifts)
+        /// by <paramref name="semitones"/>, clamped strictly to MIDI 36..84 (never touching percussion
+        /// hits, unpitched talkies, or phrase markers).
+        /// </summary>
+        public void ApplyVocalTranspose(int semitones)
+        {
+            if (semitones == 0)
+            {
+                return;
+            }
+
+            var visited = new HashSet<VocalNote>();
+            TransposeVocalsTrack(Vocals, semitones, visited);
+            TransposeVocalsTrack(Harmony, semitones, visited);
+        }
+
+        private static void TransposeVocalsTrack(VocalsTrack track, int semitones, HashSet<VocalNote> visited)
+        {
+            foreach (var part in track.Parts)
+            {
+                foreach (var phrase in part.NotePhrases)
+                {
+                    phrase.PhraseParentNote.TransposePitch(semitones, visited);
+                }
+
+                foreach (var phrase in part.StaticLyricPhrases)
+                {
+                    phrase.PhraseParentNote.TransposePitch(semitones, visited);
+                }
+
+                foreach (var phrase in part.MergedStaticLyricPhrases)
+                {
+                    phrase.PhraseParentNote.TransposePitch(semitones, visited);
+                }
+            }
+
+            foreach (var range in track.RangeShifts)
+            {
+                range.TransposePitch(semitones);
+            }
+        }
     }
 }
