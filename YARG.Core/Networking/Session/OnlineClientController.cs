@@ -19,6 +19,10 @@ namespace YARG.Core.Networking.Session
         private readonly Dictionary<byte, SeatTelemetrySnapshot> _latestTelemetryBySeat = new();
         private readonly List<NetSeatDescriptor> _localSeatDrafts = new();
         private readonly Queue<byte[]> _outboundBulkChunks = new();
+        private int _totalBulkLibraryChunks;
+        private string _incomingDynamicTourId = string.Empty;
+        private readonly Dictionary<ushort, byte[]> _incomingDynamicTourChunks = new();
+        private ushort _incomingDynamicTourTotalChunks;
 
         private long _lastClockPingMs = -10000;
         private ushort _telemetrySeq;
@@ -41,6 +45,13 @@ namespace YARG.Core.Networking.Session
         public long MonotonicTimeMs => _transport.MonotonicTimeMs;
         public int HostRttMs => IsConnected ? _transport.GetRttMs(NetPeerId.Host) : 0;
         public int PendingBulkChunksToSend => _outboundBulkChunks.Count;
+        public int LibraryUploadPercent => _totalBulkLibraryChunks <= 0
+            ? 100
+            : Math.Clamp(((_totalBulkLibraryChunks - _outboundBulkChunks.Count) * 100) / _totalBulkLibraryChunks, 0, 100);
+        public OnlinePeerActivity LocalActivity { get; private set; } = OnlinePeerActivity.InLobby;
+        public bool LocalReady { get; private set; } = true;
+        public string ActiveDynamicTourId { get; private set; } = string.Empty;
+        public string ActiveDynamicTourJson { get; private set; } = string.Empty;
 
         public LobbyStatePacket? LatestLobbyState { get; private set; }
         /// <summary>
@@ -74,6 +85,7 @@ namespace YARG.Core.Networking.Session
         public event Action<TourGigResultPacket>? OnTourGigResultReceived;
         public event Action<string, bool>? OnNoticeReceived;
         public event Action<LanBeaconInfo>? OnLanBeaconDiscoveredEvent;
+        public event Action<string, string>? OnDynamicTourSnapshotReceived;
 
         public bool Connect(
             string hostOrIp,
@@ -118,6 +130,12 @@ namespace YARG.Core.Networking.Session
             ActiveSongStart = null;
             _latestTelemetryBySeat.Clear();
             _outboundBulkChunks.Clear();
+            _totalBulkLibraryChunks = 0;
+            _incomingDynamicTourId = string.Empty;
+            _incomingDynamicTourChunks.Clear();
+            _incomingDynamicTourTotalChunks = 0;
+            ActiveDynamicTourId = string.Empty;
+            ActiveDynamicTourJson = string.Empty;
             OptedIntoGuestWager = false;
             ActiveEscrowedWagerBuyIn = 0;
             if (wasConnected)
@@ -255,6 +273,31 @@ namespace YARG.Core.Networking.Session
             _transport.Send(NetPeerId.Host, encoded, NetChannel.ControlReliable);
         }
 
+        public void SendPeerActivity(OnlinePeerActivity activity, bool isReady)
+        {
+            LocalActivity = activity;
+            LocalReady = isReady;
+            if (!IsConnected) return;
+            var pkt = new PeerActivityPacket { Activity = activity, IsReady = isReady };
+            byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.PeerActivityUpdate, pkt.Serialize);
+            _transport.Send(NetPeerId.Host, encoded, NetChannel.ControlReliable);
+        }
+
+        public void SendSongSuggestion(HashWrapper songHash, string title, string artist)
+        {
+            if (!IsConnected) return;
+            var pkt = new SongSuggestionPacket
+            {
+                SenderPeerId = AssignedPeerId,
+                SenderName = DisplayName,
+                SongHash = songHash,
+                SongTitle = title ?? string.Empty,
+                SongArtist = artist ?? string.Empty,
+            };
+            byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.SongSuggestion, pkt.Serialize);
+            _transport.Send(NetPeerId.Host, encoded, NetChannel.ControlReliable);
+        }
+
         public List<NetSeatDescriptor> GetAssignedLocalSeats()
         {
             var result = new List<NetSeatDescriptor>();
@@ -292,6 +335,7 @@ namespace YARG.Core.Networking.Session
         {
             _outboundBulkChunks.Clear();
             var chunks = LibraryIntersectionEngine.BuildManifestChunks(_localLibraryRevision, _localLibraryEntries);
+            _totalBulkLibraryChunks = chunks.Count;
             for (int i = 0; i < chunks.Count; i++)
             {
                 var chunk = chunks[i];
@@ -500,6 +544,47 @@ namespace YARG.Core.Networking.Session
                 {
                     var toast = NoticeToastPacket.Deserialize(ref reader);
                     OnNoticeReceived?.Invoke(toast.Message, toast.IsWarning);
+                    break;
+                }
+
+                case OnlinePacketType.DynamicTourSnapshotChunk:
+                {
+                    var chunk = DynamicTourSnapshotChunkPacket.Deserialize(ref reader);
+                    if (!string.Equals(_incomingDynamicTourId, chunk.TourId, StringComparison.Ordinal) ||
+                        _incomingDynamicTourTotalChunks != chunk.TotalChunks)
+                    {
+                        _incomingDynamicTourId = chunk.TourId;
+                        _incomingDynamicTourTotalChunks = chunk.TotalChunks;
+                        _incomingDynamicTourChunks.Clear();
+                    }
+
+                    _incomingDynamicTourChunks[chunk.ChunkIndex] = chunk.PayloadBytes;
+                    if (_incomingDynamicTourTotalChunks > 0 &&
+                        _incomingDynamicTourChunks.Count >= _incomingDynamicTourTotalChunks)
+                    {
+                        int totalBytes = 0;
+                        for (ushort i = 0; i < _incomingDynamicTourTotalChunks; i++)
+                        {
+                            if (_incomingDynamicTourChunks.TryGetValue(i, out var part)) totalBytes += part.Length;
+                        }
+
+                        byte[] assembled = new byte[totalBytes];
+                        int pos = 0;
+                        for (ushort i = 0; i < _incomingDynamicTourTotalChunks; i++)
+                        {
+                            if (_incomingDynamicTourChunks.TryGetValue(i, out var part) && part.Length > 0)
+                            {
+                                Buffer.BlockCopy(part, 0, assembled, pos, part.Length);
+                                pos += part.Length;
+                            }
+                        }
+
+                        ActiveDynamicTourId = chunk.TourId;
+                        ActiveDynamicTourJson = System.Text.Encoding.UTF8.GetString(assembled);
+                        _incomingDynamicTourChunks.Clear();
+                        OnDynamicTourSnapshotReceived?.Invoke(ActiveDynamicTourId, ActiveDynamicTourJson);
+                    }
+
                     break;
                 }
             }

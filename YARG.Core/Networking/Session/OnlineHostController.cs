@@ -20,6 +20,10 @@ namespace YARG.Core.Networking.Session
             public string DisplayName = "Guest";
             public string EquippedBadgeId = string.Empty;
             public int LibrarySongCount;
+            public byte LibrarySyncPercent;
+            public byte LastBroadcastSyncPercent;
+            public OnlinePeerActivity Activity = OnlinePeerActivity.InLobby;
+            public bool IsReady = true;
             public OnlinePeerLoadPhase LoadPhase = OnlinePeerLoadPhase.Idle;
             public bool WagerOptIn;
             public long LastClientPauseRequestMs = -60000;
@@ -63,6 +67,10 @@ namespace YARG.Core.Networking.Session
         private int _activeRunTotalBandRevives;
         private string _activeRunSongName = string.Empty;
         private int _activeRunSetlistSongsCompleted = 1;
+        private string _activeDynamicTourId = string.Empty;
+        private string _activeDynamicTourJson = string.Empty;
+        private OnlinePeerActivity _hostActivity = OnlinePeerActivity.InLobby;
+        private bool _hostIsReady = true;
 
         public OnlineHostController(INetworkTransport transport)
         {
@@ -113,6 +121,7 @@ namespace YARG.Core.Networking.Session
         public event Action<PauseStatePacket>? OnPauseStateChanged;
         public event Action<SongOutcomePacket>? OnAllPeersSongCompleted;
         public event Action<string, bool>? OnNotice;
+        public event Action<SongSuggestionPacket>? OnSongSuggested;
 
         public bool StartHosting(
             int port,
@@ -160,6 +169,8 @@ namespace YARG.Core.Networking.Session
             _outcomeFinalizedForActiveRun = false;
             ActiveRunCommand = null;
             ActiveSongStart = null;
+            _activeDynamicTourId = string.Empty;
+            _activeDynamicTourJson = string.Empty;
         }
 
         public void Dispose() => StopHosting();
@@ -232,6 +243,78 @@ namespace YARG.Core.Networking.Session
             BandSnapshot = snapshot ?? new NetworkBandSnapshotPacket();
             byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.NetworkBandSnapshot, BandSnapshot.Serialize);
             _transport.Broadcast(encoded, NetChannel.ControlReliable);
+        }
+
+        public void SetActiveDynamicTourSnapshot(string tourId, string? snapshotJson)
+        {
+            string cleanId = tourId ?? string.Empty;
+            string cleanJson = snapshotJson ?? string.Empty;
+            if (string.Equals(_activeDynamicTourId, cleanId, StringComparison.Ordinal) &&
+                string.Equals(_activeDynamicTourJson, cleanJson, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _activeDynamicTourId = cleanId;
+            _activeDynamicTourJson = cleanJson;
+            if (string.IsNullOrEmpty(cleanId) || string.IsNullOrEmpty(cleanJson))
+            {
+                return;
+            }
+
+            var packets = BuildDynamicTourChunkPackets(cleanId, cleanJson);
+            foreach (var peer in _peers.Values)
+            {
+                for (int i = 0; i < packets.Count; i++)
+                {
+                    peer.OutboundBulkQueue.Enqueue(packets[i]);
+                }
+            }
+
+            DrainOutboundBulkQueues();
+        }
+
+        public void SetHostActivity(OnlinePeerActivity activity, bool? isReady = null)
+        {
+            bool ready = isReady ?? _hostIsReady;
+            if (_hostActivity == activity && _hostIsReady == ready)
+            {
+                return;
+            }
+
+            _hostActivity = activity;
+            _hostIsReady = ready;
+            for (int i = 0; i < _hostSeats.Count; i++)
+            {
+                _hostSeats[i].IsReady = ready;
+            }
+
+            BroadcastLobbyState();
+        }
+
+        private static List<byte[]> BuildDynamicTourChunkPackets(string tourId, string json)
+        {
+            byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(json);
+            int chunkSize = DynamicTourSnapshotChunkPacket.MAX_CHUNK_BYTES;
+            int total = Math.Max(1, (utf8.Length + chunkSize - 1) / chunkSize);
+            var list = new List<byte[]>(total);
+            for (int i = 0; i < total; i++)
+            {
+                int offset = i * chunkSize;
+                int len = Math.Min(chunkSize, utf8.Length - offset);
+                byte[] slice = new byte[len];
+                if (len > 0) Buffer.BlockCopy(utf8, offset, slice, 0, len);
+                var pkt = new DynamicTourSnapshotChunkPacket
+                {
+                    TourId = tourId,
+                    ChunkIndex = (ushort) i,
+                    TotalChunks = (ushort) total,
+                    PayloadBytes = slice,
+                };
+                list.Add(OnlinePacketCodec.Encode(OnlinePacketType.DynamicTourSnapshotChunk, pkt.Serialize));
+            }
+
+            return list;
         }
 
         public void SetPlannedPeerTimelineOffsetMs(int peerId, short offsetMs)
@@ -1020,6 +1103,9 @@ namespace YARG.Core.Networking.Session
                 IsHost = true,
                 LibrarySongCount = HostLibrarySongCount,
                 WagerOptIn = true,
+                LibrarySyncPercent = 100,
+                Activity = _hostActivity,
+                IsReady = _hostIsReady,
             });
 
             foreach (var p in _peers.Values)
@@ -1034,6 +1120,9 @@ namespace YARG.Core.Networking.Session
                     IsHost = false,
                     LibrarySongCount = p.LibrarySongCount,
                     WagerOptIn = p.WagerOptIn,
+                    LibrarySyncPercent = p.LibrarySyncPercent,
+                    Activity = p.Activity,
+                    IsReady = p.IsReady,
                 });
             }
 
@@ -1092,6 +1181,16 @@ namespace YARG.Core.Networking.Session
             {
                 byte[] songBytes = OnlinePacketCodec.Encode(OnlinePacketType.LobbySongState, CurrentSongState.Serialize);
                 _transport.Send(peer, songBytes, NetChannel.ControlReliable);
+            }
+
+            if (!string.IsNullOrEmpty(_activeDynamicTourId) && !string.IsNullOrEmpty(_activeDynamicTourJson))
+            {
+                var tourChunks = BuildDynamicTourChunkPackets(_activeDynamicTourId, _activeDynamicTourJson);
+                for (int i = 0; i < tourChunks.Count; i++)
+                {
+                    state.OutboundBulkQueue.Enqueue(tourChunks[i]);
+                }
+                DrainOutboundBulkQueues();
             }
 
             BroadcastLobbyState();
@@ -1180,11 +1279,46 @@ namespace YARG.Core.Networking.Session
                 {
                     var chunk = LibraryManifestChunkPacket.Deserialize(ref reader);
                     LibraryIntersection.BeginOrAppendPeerChunk(peer.Value, state.PeerBitIndex, chunk);
-                    if (chunk.ChunkIndex + 1 >= chunk.TotalChunks)
+                    byte pct = (byte) Math.Clamp(((chunk.ChunkIndex + 1) * 100) / Math.Max(1, (int) chunk.TotalChunks), 0, 100);
+                    state.LibrarySyncPercent = pct;
+                    bool finished = chunk.ChunkIndex + 1 >= chunk.TotalChunks;
+                    if (finished)
                     {
+                        state.LibrarySyncPercent = 100;
+                        state.LastBroadcastSyncPercent = 100;
                         BroadcastSharedLibrarySummary();
+                        BroadcastLobbyState();
+                    }
+                    else if (pct - state.LastBroadcastSyncPercent >= 20)
+                    {
+                        state.LastBroadcastSyncPercent = pct;
+                        BroadcastLobbyState();
                     }
 
+                    break;
+                }
+
+                case OnlinePacketType.PeerActivityUpdate:
+                {
+                    var act = PeerActivityPacket.Deserialize(ref reader);
+                    state.Activity = act.Activity;
+                    state.IsReady = act.IsReady;
+                    for (int i = 0; i < state.Seats.Count; i++)
+                    {
+                        state.Seats[i].IsReady = act.IsReady;
+                    }
+                    BroadcastLobbyState();
+                    break;
+                }
+
+                case OnlinePacketType.SongSuggestion:
+                {
+                    var sug = SongSuggestionPacket.Deserialize(ref reader);
+                    sug.SenderPeerId = peer.Value;
+                    if (string.IsNullOrWhiteSpace(sug.SenderName)) sug.SenderName = state.DisplayName;
+                    OnSongSuggested?.Invoke(sug);
+                    var own = LibraryIntersection.EvaluateHostSong(sug.SongHash);
+                    BroadcastNotice($"{sug.SenderName} suggests: {sug.SongTitle} — {sug.SongArtist} {own.FormatShortBadge()}", isWarning: false);
                     break;
                 }
 

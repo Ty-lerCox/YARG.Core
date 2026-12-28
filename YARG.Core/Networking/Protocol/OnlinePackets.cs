@@ -39,10 +39,26 @@ namespace YARG.Core.Networking.Protocol
         ClockPing = 18,
         ClockPong = 19,
         NoticeToast = 20,
+        PeerActivityUpdate = 21,
+        SongSuggestion = 22,
+        DynamicTourSnapshotChunk = 23,
 
         // Reserved for Phase B (60 Hz 16B GameInput batches) & Phase C (5 ms live audio)
         InputFrameBatch = 30,
         LiveAudioFrame = 40,
+    }
+
+    public enum OnlinePeerActivity : byte
+    {
+        InMainMenu = 0,
+        InLobby = 1,
+        InTourHub = 2,
+        InQuickplay = 3,
+        InGearShop = 4,
+        InSettings = 5,
+        InDifficultySelect = 6,
+        InGameplay = 7,
+        InScoreScreen = 8,
     }
 
     public enum OnlineLobbyPhase : byte
@@ -179,6 +195,9 @@ namespace YARG.Core.Networking.Protocol
         public bool IsHost;
         public int LibrarySongCount;
         public bool WagerOptIn;
+        public byte LibrarySyncPercent = 100;
+        public OnlinePeerActivity Activity = OnlinePeerActivity.InLobby;
+        public bool IsReady = true;
 
         public void Serialize(NetBufferWriter w)
         {
@@ -190,6 +209,9 @@ namespace YARG.Core.Networking.Protocol
             w.WriteBool(IsHost);
             w.WriteInt32(LibrarySongCount);
             w.WriteBool(WagerOptIn);
+            w.WriteByte(LibrarySyncPercent);
+            w.WriteByte((byte) Activity);
+            w.WriteBool(IsReady);
         }
 
         public static NetPeerSummary Deserialize(ref NetBufferReader r) => new()
@@ -202,6 +224,9 @@ namespace YARG.Core.Networking.Protocol
             IsHost = r.ReadBool(),
             LibrarySongCount = r.ReadInt32(),
             WagerOptIn = r.ReadBool(),
+            LibrarySyncPercent = r.ReadByte(),
+            Activity = (OnlinePeerActivity) r.ReadByte(),
+            IsReady = r.ReadBool(),
         };
     }
 
@@ -338,6 +363,14 @@ namespace YARG.Core.Networking.Protocol
         public int ActiveGigTotalSongs;
         public List<HashWrapper> RolledSetlistHashes = new();
 
+        // Stage 1 Modular Multi-Tour Commitment & Completed Tour unlocks (in-memory on Guests)
+        public string ActiveTourId = string.Empty;
+        public string ActiveTourName = string.Empty;
+        public string ActiveTourTag = string.Empty;
+        public bool ActiveTourIsDynamic;
+        public List<string> CompletedTourIds = new();
+        public List<string> CompletedTourTags = new();
+
         public void Serialize(NetBufferWriter w)
         {
             w.WriteGuid(BandId);
@@ -370,6 +403,19 @@ namespace YARG.Core.Networking.Protocol
             int setCount = Math.Min(RolledSetlistHashes.Count, 64);
             w.WriteByte((byte) setCount);
             for (int i = 0; i < setCount; i++) w.WriteHash(RolledSetlistHashes[i]);
+
+            w.WriteString(ActiveTourId, 64);
+            w.WriteString(ActiveTourName, 96);
+            w.WriteString(ActiveTourTag, 64);
+            w.WriteBool(ActiveTourIsDynamic);
+
+            int completedTourCount = Math.Min(CompletedTourIds.Count, 64);
+            w.WriteByte((byte) completedTourCount);
+            for (int i = 0; i < completedTourCount; i++) w.WriteString(CompletedTourIds[i], 64);
+
+            int completedTagCount = Math.Min(CompletedTourTags.Count, 64);
+            w.WriteByte((byte) completedTagCount);
+            for (int i = 0; i < completedTagCount; i++) w.WriteString(CompletedTourTags[i], 64);
         }
 
         public static NetworkBandSnapshotPacket Deserialize(ref NetBufferReader r)
@@ -404,6 +450,17 @@ namespace YARG.Core.Networking.Protocol
 
             int setCount = r.ReadByte();
             for (int i = 0; i < setCount; i++) pkt.RolledSetlistHashes.Add(r.ReadHash());
+
+            pkt.ActiveTourId = r.ReadString(64);
+            pkt.ActiveTourName = r.ReadString(96);
+            pkt.ActiveTourTag = r.ReadString(64);
+            pkt.ActiveTourIsDynamic = r.ReadBool();
+
+            int completedTourCount = r.ReadByte();
+            for (int i = 0; i < completedTourCount; i++) pkt.CompletedTourIds.Add(r.ReadString(64));
+
+            int completedTagCount = r.ReadByte();
+            for (int i = 0; i < completedTagCount; i++) pkt.CompletedTourTags.Add(r.ReadString(64));
             return pkt;
         }
     }
@@ -1071,6 +1128,15 @@ namespace YARG.Core.Networking.Protocol
         public int HostNewEra;
         public int HostNewTransport;
 
+        // Whole-Tour Completion finale bonus + Tour-Gated Shop unlock tag (Stage 1)
+        public bool TourCompleted;
+        public string CompletedTourId = string.Empty;
+        public string CompletedTourName = string.Empty;
+        public long TourCompletionBonusCash;
+        public long TourCompletionBonusFans;
+        public int TourCompletionForgeTokens;
+        public string UnlockedShopTag = string.Empty;
+
         public void Serialize(NetBufferWriter w)
         {
             w.WriteString(GigId, 64);
@@ -1088,6 +1154,14 @@ namespace YARG.Core.Networking.Protocol
             w.WriteInt32(GuestSessionForgeTokens);
             w.WriteInt32(HostNewEra);
             w.WriteInt32(HostNewTransport);
+
+            w.WriteBool(TourCompleted);
+            w.WriteString(CompletedTourId, 64);
+            w.WriteString(CompletedTourName, 96);
+            w.WriteInt64(TourCompletionBonusCash);
+            w.WriteInt64(TourCompletionBonusFans);
+            w.WriteInt32(TourCompletionForgeTokens);
+            w.WriteString(UnlockedShopTag, 64);
         }
 
         public static TourGigResultPacket Deserialize(ref NetBufferReader r) => new()
@@ -1107,6 +1181,84 @@ namespace YARG.Core.Networking.Protocol
             GuestSessionForgeTokens = r.ReadInt32(),
             HostNewEra = r.ReadInt32(),
             HostNewTransport = r.ReadInt32(),
+            TourCompleted = r.ReadBool(),
+            CompletedTourId = r.ReadString(64),
+            CompletedTourName = r.ReadString(96),
+            TourCompletionBonusCash = r.ReadInt64(),
+            TourCompletionBonusFans = r.ReadInt64(),
+            TourCompletionForgeTokens = r.ReadInt32(),
+            UnlockedShopTag = r.ReadString(64),
+        };
+    }
+
+    public sealed class PeerActivityPacket
+    {
+        public OnlinePeerActivity Activity;
+        public bool IsReady = true;
+
+        public void Serialize(NetBufferWriter w)
+        {
+            w.WriteByte((byte) Activity);
+            w.WriteBool(IsReady);
+        }
+
+        public static PeerActivityPacket Deserialize(ref NetBufferReader r) => new()
+        {
+            Activity = (OnlinePeerActivity) r.ReadByte(),
+            IsReady = r.ReadBool(),
+        };
+    }
+
+    public sealed class SongSuggestionPacket
+    {
+        public int SenderPeerId;
+        public string SenderName = string.Empty;
+        public HashWrapper SongHash;
+        public string SongTitle = string.Empty;
+        public string SongArtist = string.Empty;
+
+        public void Serialize(NetBufferWriter w)
+        {
+            w.WriteInt32(SenderPeerId);
+            w.WriteString(SenderName, 64);
+            w.WriteHash(SongHash);
+            w.WriteString(SongTitle, 128);
+            w.WriteString(SongArtist, 128);
+        }
+
+        public static SongSuggestionPacket Deserialize(ref NetBufferReader r) => new()
+        {
+            SenderPeerId = r.ReadInt32(),
+            SenderName = r.ReadString(64),
+            SongHash = r.ReadHash(),
+            SongTitle = r.ReadString(128),
+            SongArtist = r.ReadString(128),
+        };
+    }
+
+    public sealed class DynamicTourSnapshotChunkPacket
+    {
+        public const int MAX_CHUNK_BYTES = 900; // safely below 1280B Tailscale MTU
+
+        public string TourId = string.Empty;
+        public ushort ChunkIndex;
+        public ushort TotalChunks;
+        public byte[] PayloadBytes = Array.Empty<byte>();
+
+        public void Serialize(NetBufferWriter w)
+        {
+            w.WriteString(TourId, 64);
+            w.WriteUInt16(ChunkIndex);
+            w.WriteUInt16(TotalChunks);
+            w.WriteByteArray(PayloadBytes, MAX_CHUNK_BYTES);
+        }
+
+        public static DynamicTourSnapshotChunkPacket Deserialize(ref NetBufferReader r) => new()
+        {
+            TourId = r.ReadString(64),
+            ChunkIndex = r.ReadUInt16(),
+            TotalChunks = r.ReadUInt16(),
+            PayloadBytes = r.ReadByteArray(MAX_CHUNK_BYTES),
         };
     }
 

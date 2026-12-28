@@ -141,6 +141,16 @@ namespace YARG.Core.Networking.Protocol
             bytes.CopyTo(_buffer.AsSpan(_position, bytes.Length));
             _position += bytes.Length;
         }
+
+        public void WriteByteArray(ReadOnlySpan<byte> bytes, int maxBytes = 1024)
+        {
+            int len = Math.Min(bytes.Length, Math.Min(maxBytes, ushort.MaxValue));
+            WriteUInt16((ushort) len);
+            if (len > 0)
+            {
+                WriteBytes(bytes.Slice(0, len));
+            }
+        }
     }
 
     /// <summary>
@@ -261,6 +271,25 @@ namespace YARG.Core.Networking.Protocol
             string value = Encoding.UTF8.GetString(_span.Slice(_position, len));
             _position += len;
             return value;
+        }
+
+        public byte[] ReadByteArray(int maxBytes = 1024)
+        {
+            int len = ReadUInt16();
+            if (len == 0)
+            {
+                return Array.Empty<byte>();
+            }
+
+            if (len > maxBytes)
+            {
+                throw new InvalidDataException($"Byte array length {len} exceeded max allowed {maxBytes}.");
+            }
+
+            EnsureAvailable(len);
+            byte[] data = _span.Slice(_position, len).ToArray();
+            _position += len;
+            return data;
         }
     }
 }
