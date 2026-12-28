@@ -105,7 +105,7 @@ namespace YARG.Core.Networking.Transport
         {
             return new NetManager(this)
             {
-                ChannelsCount = 4,
+                ChannelsCount = 5,
                 UpdateTime = 5,
                 PingInterval = 1000,
                 DisconnectTimeout = 6000,
@@ -192,6 +192,22 @@ namespace YARG.Core.Networking.Transport
             return _idToPeer.TryGetValue(peer, out var netPeer) ? netPeer.RoundTripTime : 0;
         }
 
+        public int GetPendingReliableCount(NetPeerId peer, NetChannel channel)
+        {
+            if (!_idToPeer.TryGetValue(peer, out var netPeer))
+            {
+                return 0;
+            }
+
+            MapChannel(channel, out byte channelNum, out DeliveryMethod method);
+            if (method != DeliveryMethod.ReliableOrdered && method != DeliveryMethod.ReliableUnordered)
+            {
+                return 0;
+            }
+
+            return netPeer.GetPacketsCountInReliableQueue(channelNum, method == DeliveryMethod.ReliableOrdered);
+        }
+
         public void SendLanBeacon(ReadOnlySpan<byte> payload, int beaconPort)
         {
             if (_netManager == null || !_netManager.IsRunning)
@@ -221,6 +237,10 @@ namespace YARG.Core.Networking.Transport
                     channelNumber = 2;
                     deliveryMethod = DeliveryMethod.ReliableOrdered;
                     break;
+                case NetChannel.BulkReliable:
+                    channelNumber = 4;
+                    deliveryMethod = DeliveryMethod.ReliableOrdered;
+                    break;
                 case NetChannel.UnreliableFast:
                 default:
                     channelNumber = 3;
@@ -233,6 +253,7 @@ namespace YARG.Core.Networking.Transport
         {
             if (deliveryMethod == DeliveryMethod.Unreliable) return NetChannel.UnreliableFast;
             if (deliveryMethod == DeliveryMethod.Sequenced) return NetChannel.StateSequenced;
+            if (channelNumber == 4) return NetChannel.BulkReliable;
             return channelNumber == 2 ? NetChannel.CriticalEvent : NetChannel.ControlReliable;
         }
 

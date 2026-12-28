@@ -25,6 +25,7 @@ namespace YARG.Core.Networking.Session
             public long LastClientPauseRequestMs = -60000;
             public readonly List<NetSeatDescriptor> Seats = new();
             public readonly List<SeatLoadStarInfo> LoadStarInfos = new();
+            public readonly Queue<byte[]> OutboundBulkQueue = new();
             public bool CompletionReportReceived;
 
             public ConnectedPeerState(NetPeerId peerId, int peerBitIndex)
@@ -37,6 +38,9 @@ namespace YARG.Core.Networking.Session
         private const double HAPPINESS_FAIL_DRAIN_PER_SEC = 0.05;
         private const long CLIENT_PAUSE_COOLDOWN_MS = 15000;
         private const long LAN_BEACON_INTERVAL_MS = 2000;
+        private const int MAX_BULK_CHUNKS_PER_PEER_PER_TICK = 6;
+        private const int MAX_INFLIGHT_BULK_PACKETS_PER_PEER = 24;
+        public const long DEFAULT_COMPLETION_DEADLINE_MS = 4000;
 
         private readonly INetworkTransport _transport;
         private readonly Dictionary<NetPeerId, ConnectedPeerState> _peers = new();
@@ -53,6 +57,8 @@ namespace YARG.Core.Networking.Session
         private float _bandHappinessAdjustment;
         private bool _bandSongFailedBroadcasted;
         private bool _hostCompletionSubmitted;
+        private long _hostCompletionSubmittedAtMs;
+        private bool _outcomeFinalizedForActiveRun;
         private int _activeRunTotalUnisonPhrases;
         private int _activeRunTotalBandRevives;
         private string _activeRunSongName = string.Empty;
@@ -74,6 +80,7 @@ namespace YARG.Core.Networking.Session
         public bool AllowClientPause { get; set; } = true;
         public OnlineWagerMode WagerMode { get; set; } = OnlineWagerMode.HostBacked;
         public bool EnableLanBeacon { get; set; } = true;
+        public long CompletionReportDeadlineMs { get; set; } = DEFAULT_COMPLETION_DEADLINE_MS;
         public bool IsRunning => _transport.IsRunning && _transport.IsHost;
         public int LocalPort => _transport.LocalPort;
         public int ConnectedPeerCount => 1 + _peers.Count; // includes Host
@@ -148,6 +155,9 @@ namespace YARG.Core.Networking.Session
             LibraryIntersection.Clear();
             Phase = OnlineLobbyPhase.InMenus;
             HostLoadPhase = OnlinePeerLoadPhase.Idle;
+            _hostCompletionSubmitted = false;
+            _hostCompletionSubmittedAtMs = 0;
+            _outcomeFinalizedForActiveRun = false;
             ActiveRunCommand = null;
             ActiveSongStart = null;
         }
@@ -162,6 +172,7 @@ namespace YARG.Core.Networking.Session
             }
 
             _transport.PollEvents();
+            DrainOutboundBulkQueues();
 
             long now = _transport.MonotonicTimeMs;
             if (EnableLanBeacon && Phase == OnlineLobbyPhase.InMenus && now - _lastBeaconMs >= LAN_BEACON_INTERVAL_MS)
@@ -181,6 +192,12 @@ namespace YARG.Core.Networking.Session
             if (Phase == OnlineLobbyPhase.InGameplay && ActiveRunCommand != null)
             {
                 UpdateBandHappinessDrain(now);
+                if (_hostCompletionSubmitted &&
+                    !_outcomeFinalizedForActiveRun &&
+                    now - _hostCompletionSubmittedAtMs >= CompletionReportDeadlineMs)
+                {
+                    TryFinalizeSongOutcome(forceSynthesizeMissingPeers: true);
+                }
             }
         }
 
@@ -320,6 +337,8 @@ namespace YARG.Core.Networking.Session
             _liveSeatTelemetry.Clear();
             _finalSeatSummaries.Clear();
             _hostCompletionSubmitted = false;
+            _hostCompletionSubmittedAtMs = 0;
+            _outcomeFinalizedForActiveRun = false;
             _bandHappinessAdjustment = 0f;
             _bandSongFailedBroadcasted = false;
             _activeRunTotalBandRevives = 0;
@@ -511,7 +530,8 @@ namespace YARG.Core.Networking.Session
             }
 
             _hostCompletionSubmitted = true;
-            TryFinalizeSongOutcome();
+            _hostCompletionSubmittedAtMs = _transport.MonotonicTimeMs;
+            TryFinalizeSongOutcome(forceSynthesizeMissingPeers: false);
         }
 
         public void BroadcastTourGigResult(TourGigResultPacket result)
@@ -750,9 +770,9 @@ namespace YARG.Core.Networking.Session
             OnCriticalEvent?.Invoke(broadcast);
         }
 
-        private void TryFinalizeSongOutcome()
+        private void TryFinalizeSongOutcome(bool forceSynthesizeMissingPeers = false)
         {
-            if (!_hostCompletionSubmitted || ActiveRunCommand == null)
+            if (!_hostCompletionSubmitted || _outcomeFinalizedForActiveRun || ActiveRunCommand == null)
             {
                 return;
             }
@@ -761,9 +781,16 @@ namespace YARG.Core.Networking.Session
             {
                 if (!peer.CompletionReportReceived && peer.Seats.Count > 0)
                 {
-                    return;
+                    if (!forceSynthesizeMissingPeers)
+                    {
+                        return;
+                    }
+
+                    SynthesizeMissingPeerCompletion(peer);
                 }
             }
+
+            _outcomeFinalizedForActiveRun = true;
 
             int bandScore = 0;
             int humanCount = 0;
@@ -807,6 +834,63 @@ namespace YARG.Core.Networking.Session
             BroadcastLobbyState();
         }
 
+        private void SynthesizeMissingPeerCompletion(ConnectedPeerState peer)
+        {
+            for (int i = 0; i < peer.Seats.Count; i++)
+            {
+                var seat = peer.Seats[i];
+                if (_finalSeatSummaries.ContainsKey(seat.SeatId))
+                {
+                    continue;
+                }
+
+                bool hasTelemetry = _liveSeatTelemetry.TryGetValue(seat.SeatId, out var snap);
+                int personalScore = hasTelemetry ? snap.PersonalScore : 0;
+                int bandBonusScore = hasTelemetry ? snap.PersonalBandBonusScore : 0;
+                int notesHit = hasTelemetry ? snap.NotesHit : 0;
+                int totalNotes = hasTelemetry ? Math.Max((int) snap.NotesHit, (int) snap.NotesTotalSeen) : 0;
+                float percent = totalNotes > 0 ? Math.Clamp((float) notesHit / totalNotes, 0f, 1f) : 0f;
+
+                int[]? seatThresholds = null;
+                for (int k = 0; k < peer.LoadStarInfos.Count; k++)
+                {
+                    if (peer.LoadStarInfos[k].SeatId == seat.SeatId)
+                    {
+                        seatThresholds = peer.LoadStarInfos[k].StarThresholds;
+                        break;
+                    }
+                }
+
+                int seatStars = seatThresholds != null
+                    ? Math.Clamp((int) Math.Floor(ComputeBandStars(personalScore, seatThresholds)), 0, 6)
+                    : 0;
+
+                _finalSeatSummaries[seat.SeatId] = new FinalSeatScoreSummary
+                {
+                    SeatId = seat.SeatId,
+                    OwnerPeerId = peer.PeerId.Value,
+                    DisplayName = seat.DisplayName,
+                    EquippedBadgeId = seat.EquippedBadgeId,
+                    GameMode = seat.GameMode,
+                    Instrument = seat.Instrument,
+                    Difficulty = seat.Difficulty,
+                    PersonalScore = personalScore,
+                    BandBonusScore = bandBonusScore,
+                    Stars = seatStars,
+                    Percent = percent,
+                    NotesHit = notesHit,
+                    TotalNotes = totalNotes,
+                    MaxCombo = hasTelemetry ? snap.Combo : 0,
+                    IsFc = hasTelemetry && (snap.Flags & TelemetryFlags.IsFcAlive) != 0 && notesHit > 0,
+                    IsScoreValid = hasTelemetry && (snap.Flags & TelemetryFlags.ScoreValid) != 0,
+                    StarPowerRevives = 0,
+                };
+            }
+
+            peer.CompletionReportReceived = true;
+            BroadcastNotice($"Timed out waiting for {peer.DisplayName}'s final score; settled from live telemetry.", isWarning: true);
+        }
+
         private void BroadcastPauseState(PauseStatePacket pkt)
         {
             byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.PauseState, pkt.Serialize);
@@ -830,12 +914,24 @@ namespace YARG.Core.Networking.Session
         private void BroadcastSharedLibrarySummary()
         {
             var chunks = LibraryIntersection.BuildSummaryChunksForHost(NetPeerId.Host.Value);
+            var encodedChunks = new List<byte[]>(chunks.Count);
             for (int i = 0; i < chunks.Count; i++)
             {
                 var chunk = chunks[i];
-                byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.SharedLibrarySummary, chunk.Serialize);
-                _transport.Broadcast(encoded, NetChannel.ControlReliable);
+                encodedChunks.Add(OnlinePacketCodec.Encode(OnlinePacketType.SharedLibrarySummary, chunk.Serialize));
             }
+
+            foreach (var peer in _peers.Values)
+            {
+                // Replace any older superseded summary broadcast still draining for this peer
+                peer.OutboundBulkQueue.Clear();
+                for (int i = 0; i < encodedChunks.Count; i++)
+                {
+                    peer.OutboundBulkQueue.Enqueue(encodedChunks[i]);
+                }
+            }
+
+            DrainOutboundBulkQueues();
 
             if (CurrentSongState.HasSong)
             {
@@ -843,6 +939,25 @@ namespace YARG.Core.Networking.Session
             }
 
             OnLibraryIntersectionUpdated?.Invoke(LibraryIntersection.Revision);
+        }
+
+        private void DrainOutboundBulkQueues()
+        {
+            foreach (var peer in _peers.Values)
+            {
+                int sent = 0;
+                while (peer.OutboundBulkQueue.Count > 0 && sent < MAX_BULK_CHUNKS_PER_PEER_PER_TICK)
+                {
+                    if (_transport.GetPendingReliableCount(peer.PeerId, NetChannel.BulkReliable) >= MAX_INFLIGHT_BULK_PACKETS_PER_PEER)
+                    {
+                        break;
+                    }
+
+                    byte[] packet = peer.OutboundBulkQueue.Dequeue();
+                    _transport.Send(peer.PeerId, packet, NetChannel.BulkReliable);
+                    sent++;
+                }
+            }
         }
 
         private void BroadcastLobbyState(string hostNotice = "")
@@ -1134,7 +1249,7 @@ namespace YARG.Core.Networking.Session
                 case OnlinePacketType.SongCompletionReport:
                 {
                     var report = SongCompletionReportPacket.Deserialize(ref reader);
-                    if (ActiveRunCommand == null || report.RunId != ActiveRunCommand.RunId) break;
+                    if (ActiveRunCommand == null || report.RunId != ActiveRunCommand.RunId || _outcomeFinalizedForActiveRun) break;
                     for (int i = 0; i < report.LocalSeatResults.Count; i++)
                     {
                         var s = report.LocalSeatResults[i];

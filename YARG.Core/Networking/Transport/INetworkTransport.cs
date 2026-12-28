@@ -4,7 +4,7 @@ namespace YARG.Core.Networking.Transport
 {
     public enum NetChannel : byte
     {
-        /// <summary>ReliableOrdered lane 0: Handshake, Lobby, BandSnapshot, Library, Setlist, Outcomes.</summary>
+        /// <summary>ReliableOrdered lane 0: Handshake, Lobby, BandSnapshot, Setlist, Outcomes.</summary>
         ControlReliable = 0,
 
         /// <summary>Unreliable Sequenced lane 1: 20 Hz gameplay telemetry (drops stale older packets).</summary>
@@ -15,6 +15,9 @@ namespace YARG.Core.Networking.Transport
 
         /// <summary>Unreliable lane 3: NTP clock Ping/Pong, Phase B rolling-window GameInputs, Phase C 5 ms audio.</summary>
         UnreliableFast = 3,
+
+        /// <summary>ReliableOrdered lane 4: Paced bulk transfers (LibraryManifestChunk, SharedLibrarySummary) isolated from ControlReliable.</summary>
+        BulkReliable = 4,
     }
 
     public enum NetDisconnectReason : byte
@@ -108,6 +111,7 @@ namespace YARG.Core.Networking.Transport
         void Broadcast(ReadOnlySpan<byte> payload, NetChannel channel, NetPeerId exclude = default);
         void DisconnectPeer(NetPeerId peer, NetDisconnectReason reason, string detail = "");
         int GetRttMs(NetPeerId peer);
+        int GetPendingReliableCount(NetPeerId peer, NetChannel channel);
         void SendLanBeacon(ReadOnlySpan<byte> payload, int beaconPort);
     }
 }

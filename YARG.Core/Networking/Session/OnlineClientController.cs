@@ -12,10 +12,13 @@ namespace YARG.Core.Networking.Session
     {
         private const long CLOCK_PING_LOBBY_INTERVAL_MS = 1000;
         private const long CLOCK_PING_GAMEPLAY_INTERVAL_MS = 2000;
+        private const int MAX_BULK_CHUNKS_PER_TICK = 6;
+        private const int MAX_INFLIGHT_BULK_PACKETS = 24;
 
         private readonly INetworkTransport _transport;
         private readonly Dictionary<byte, SeatTelemetrySnapshot> _latestTelemetryBySeat = new();
         private readonly List<NetSeatDescriptor> _localSeatDrafts = new();
+        private readonly Queue<byte[]> _outboundBulkChunks = new();
 
         private long _lastClockPingMs = -10000;
         private ushort _telemetrySeq;
@@ -37,6 +40,7 @@ namespace YARG.Core.Networking.Session
         public int AssignedPeerId { get; private set; }
         public long MonotonicTimeMs => _transport.MonotonicTimeMs;
         public int HostRttMs => IsConnected ? _transport.GetRttMs(NetPeerId.Host) : 0;
+        public int PendingBulkChunksToSend => _outboundBulkChunks.Count;
 
         public LobbyStatePacket? LatestLobbyState { get; private set; }
         /// <summary>
@@ -113,6 +117,7 @@ namespace YARG.Core.Networking.Session
             ActiveRunCommand = null;
             ActiveSongStart = null;
             _latestTelemetryBySeat.Clear();
+            _outboundBulkChunks.Clear();
             OptedIntoGuestWager = false;
             ActiveEscrowedWagerBuyIn = 0;
             if (wasConnected)
@@ -136,6 +141,8 @@ namespace YARG.Core.Networking.Session
             {
                 return;
             }
+
+            DrainOutboundBulkQueue();
 
             long now = _transport.MonotonicTimeMs;
             long interval = LatestLobbyState?.Phase == OnlineLobbyPhase.InGameplay
@@ -283,12 +290,36 @@ namespace YARG.Core.Networking.Session
 
         private void UploadLibraryManifestChunks()
         {
+            _outboundBulkChunks.Clear();
             var chunks = LibraryIntersectionEngine.BuildManifestChunks(_localLibraryRevision, _localLibraryEntries);
             for (int i = 0; i < chunks.Count; i++)
             {
                 var chunk = chunks[i];
                 byte[] encoded = OnlinePacketCodec.Encode(OnlinePacketType.LibraryManifestChunk, chunk.Serialize);
-                _transport.Send(NetPeerId.Host, encoded, NetChannel.ControlReliable);
+                _outboundBulkChunks.Enqueue(encoded);
+            }
+
+            DrainOutboundBulkQueue();
+        }
+
+        private void DrainOutboundBulkQueue()
+        {
+            if (!IsConnected || _outboundBulkChunks.Count == 0)
+            {
+                return;
+            }
+
+            int sent = 0;
+            while (_outboundBulkChunks.Count > 0 && sent < MAX_BULK_CHUNKS_PER_TICK)
+            {
+                if (_transport.GetPendingReliableCount(NetPeerId.Host, NetChannel.BulkReliable) >= MAX_INFLIGHT_BULK_PACKETS)
+                {
+                    break;
+                }
+
+                byte[] packet = _outboundBulkChunks.Dequeue();
+                _transport.Send(NetPeerId.Host, packet, NetChannel.BulkReliable);
+                sent++;
             }
         }
 
@@ -335,6 +366,7 @@ namespace YARG.Core.Networking.Session
             _helloSent = false;
             ActiveRunCommand = null;
             ActiveSongStart = null;
+            _outboundBulkChunks.Clear();
             OptedIntoGuestWager = false;
             ActiveEscrowedWagerBuyIn = 0;
             OnDisconnectedFromHost?.Invoke(reason, detail, shouldRefundGuestWager);

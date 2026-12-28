@@ -85,7 +85,7 @@ namespace YARG.Core.Networking.Transport
             NetChannel channel)
         {
             var cond = GetCondition(from, to);
-            bool isReliable = channel is NetChannel.ControlReliable or NetChannel.CriticalEvent;
+            bool isReliable = channel is NetChannel.ControlReliable or NetChannel.CriticalEvent or NetChannel.BulkReliable;
 
             if (!isReliable && cond.EnforceMtuOnUnreliable && payload.Length > cond.MaxDatagramBytes)
             {
@@ -147,6 +147,21 @@ namespace YARG.Core.Networking.Transport
                 DeliverAtMs = deliverAt,
                 Seq = _nextSeq++,
             });
+        }
+
+        internal int CountInFlightPackets(SimulatedNetworkTransport to, NetPeerId senderPeerIdOnTarget, NetChannel channel)
+        {
+            int count = 0;
+            for (int i = 0; i < _inFlight.Count; i++)
+            {
+                var p = _inFlight[i];
+                if (p.Target == to && p.SenderPeerId == senderPeerIdOnTarget && p.Channel == channel)
+                {
+                    count++;
+                }
+            }
+
+            return count;
         }
 
         public void Advance(long deltaMs)
@@ -394,6 +409,16 @@ namespace YARG.Core.Networking.Transport
 
             var cond = _hub.GetCondition(this, target.Remote);
             return (int) Math.Round(cond.OneWayLatencyMs * 2.0);
+        }
+
+        public int GetPendingReliableCount(NetPeerId peer, NetChannel channel)
+        {
+            if (!_peers.TryGetValue(peer, out var target))
+            {
+                return 0;
+            }
+
+            return _hub.CountInFlightPackets(target.Remote, target.LocalIdOnRemote, channel);
         }
 
         public void SendLanBeacon(ReadOnlySpan<byte> payload, int beaconPort)
