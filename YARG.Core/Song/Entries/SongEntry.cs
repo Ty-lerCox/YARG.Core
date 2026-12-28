@@ -110,8 +110,11 @@ namespace YARG.Core.Song
         /// </summary>
         protected virtual string? RealGuitarLinkFolder => null;
 
+        /// <summary>Public read-only accessor for fast Real Guitar link sidecar indexing during QuickScan.</summary>
+        public string? RealGuitarLinkFolderPath => RealGuitarLinkFolder;
+
         /// <summary>Marks pro guitar/bass as available if the song links a real guitar chart.</summary>
-        protected void RefreshRealGuitarLink()
+        public void RefreshRealGuitarLink()
         {
             _linkedProGuitar = PartValues.Default;
             _linkedProBass = PartValues.Default;

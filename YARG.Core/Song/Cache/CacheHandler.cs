@@ -41,6 +41,100 @@ namespace YARG.Core.Song.Cache
         public static ScanProgressTracker Progress => _progress;
         private static ScanProgressTracker _progress;
 
+        /// <summary>
+        /// True when the latest QuickScan loaded entries without a prebuilt Real Guitar link sidecar,
+        /// signaling the caller to run <see cref="RefreshRealGuitarLinksAndSaveSidecar"/> asynchronously
+        /// in the background after startup so boot never blocks on cloud/filesystem Real Guitar probes.
+        /// </summary>
+        public static bool LastQuickScanNeededBackgroundRgLinks { get; private set; }
+
+        public static string GetRealGuitarLinkSidecarPath(string cacheLocation) => cacheLocation + ".rglinks";
+
+        private static HashSet<string>? TryLoadRealGuitarLinkSidecar(string cacheLocation)
+        {
+            try
+            {
+                string sidecarPath = GetRealGuitarLinkSidecarPath(cacheLocation);
+                if (!File.Exists(sidecarPath))
+                {
+                    return null;
+                }
+
+                var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string line in File.ReadLines(sidecarPath))
+                {
+                    string trimmed = line.Trim();
+                    if (!string.IsNullOrEmpty(trimmed))
+                    {
+                        set.Add(trimmed);
+                    }
+                }
+                return set;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void SaveRealGuitarLinkSidecar(SongCache songCache, string cacheLocation)
+        {
+            try
+            {
+                var linkedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var list in songCache.Entries.Values)
+                {
+                    foreach (var entry in list)
+                    {
+                        if (entry.HasRealGuitarLink && !string.IsNullOrWhiteSpace(entry.RealGuitarLinkFolderPath))
+                        {
+                            linkedFolders.Add(entry.RealGuitarLinkFolderPath!);
+                        }
+                    }
+                }
+
+                string sidecarPath = GetRealGuitarLinkSidecarPath(cacheLocation);
+                string? dir = Path.GetDirectoryName(sidecarPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                File.WriteAllLines(sidecarPath, linkedFolders);
+            }
+            catch (Exception ex)
+            {
+                YargLogger.LogException(ex, "Error saving Real Guitar link sidecar cache");
+            }
+        }
+
+        /// <summary>
+        /// Scans all cached entries off the main thread for <c>realguitar.json</c> sidecar links
+        /// and persists the lightweight <c>.rglinks</c> sidecar index so future boots stay instant.
+        /// </summary>
+        public static int RefreshRealGuitarLinksAndSaveSidecar(SongCache songCache, string cacheLocation)
+        {
+            var allEntries = new List<SongEntry>();
+            foreach (var list in songCache.Entries.Values)
+            {
+                allEntries.AddRange(list);
+            }
+
+            int linkedCount = 0;
+            Parallel.ForEach(allEntries, entry =>
+            {
+                entry.RefreshRealGuitarLink();
+                if (entry.HasRealGuitarLink)
+                {
+                    Interlocked.Increment(ref linkedCount);
+                }
+            });
+
+            SaveRealGuitarLinkSidecar(songCache, cacheLocation);
+            LastQuickScanNeededBackgroundRgLinks = false;
+            return linkedCount;
+        }
+
         public static SongCache RunScan(bool tryQuickScan, string cacheLocation, string badSongsLocation, bool fullDirectoryPlaylists, List<string> baseDirectories)
         {
             var handler = new CacheHandler(baseDirectories);
@@ -89,6 +183,7 @@ namespace YARG.Core.Song.Cache
         /// <returns>Whether the scan successfully parsed entries</returns>
         private static bool QuickScan(CacheHandler handler, string cacheLocation, bool fullDirectoryPlaylists)
         {
+            LastQuickScanNeededBackgroundRgLinks = false;
             try
             {
                 using var cacheFile = LoadCacheToMemory(cacheLocation, fullDirectoryPlaylists);
@@ -108,6 +203,31 @@ namespace YARG.Core.Song.Cache
             if (handler.cache.Entries.Count == 0)
             {
                 return false;
+            }
+
+            // Fast sidecar Real Guitar link hydration: probe ONLY the few known linked folders (<5ms)
+            // instead of hammering thousands of cloud-mounted directories with File.Exists() during boot.
+            var knownRgFolders = TryLoadRealGuitarLinkSidecar(cacheLocation);
+            if (knownRgFolders != null)
+            {
+                if (knownRgFolders.Count > 0)
+                {
+                    foreach (var list in handler.cache.Entries.Values)
+                    {
+                        foreach (var entry in list)
+                        {
+                            string? folder = entry.RealGuitarLinkFolderPath;
+                            if (!string.IsNullOrEmpty(folder) && knownRgFolders.Contains(folder!))
+                            {
+                                entry.RefreshRealGuitarLink();
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                LastQuickScanNeededBackgroundRgLinks = true;
             }
 
             YargLogger.LogFormatDebug("Total Entries: {0}", _progress.Count);
@@ -158,6 +278,8 @@ namespace YARG.Core.Song.Cache
             {
                 _progress.Stage = ScanStage.WritingCache;
                 handler.Serialize(cacheLocation, fullDirectoryPlaylists);
+                SaveRealGuitarLinkSidecar(handler.cache, cacheLocation);
+                LastQuickScanNeededBackgroundRgLinks = false;
             }
             catch (Exception ex)
             {
@@ -1643,8 +1765,8 @@ namespace YARG.Core.Song.Cache
             string directory = stream.ReadString();
             unsafe
             {
-                Parallel.ForEach(new CacheLoopable(&stream), node => AddEntry(UnpackedIniEntry.ForceDeserialize(directory, ref node.Slice, strings)));
-                Parallel.ForEach(new CacheLoopable(&stream), node => AddEntry(SngEntry.ForceDeserialize(directory, ref node.Slice, strings)));
+                Parallel.ForEach(new CacheLoopable(&stream), node => AddEntry(UnpackedIniEntry.ForceDeserialize(directory, ref node.Slice, strings, refreshRealGuitarLink: false)));
+                Parallel.ForEach(new CacheLoopable(&stream), node => AddEntry(SngEntry.ForceDeserialize(directory, ref node.Slice, strings, refreshRealGuitarLink: false)));
             }
         }
 
@@ -1740,7 +1862,7 @@ namespace YARG.Core.Song.Cache
                     int index = node.Slice.ReadByte();
                     RBCONEntry entry = type switch
                     {
-                        CONEntryGroup.CONEntryType.PackedCONEntry   => PackedRBCONEntry.ForceDeserialize(listings, in root, name, ref node.Slice, strings),
+                        CONEntryGroup.CONEntryType.PackedCONEntry   => PackedRBCONEntry.ForceDeserialize(listings, in root, name, ref node.Slice, strings, refreshRealGuitarLink: false),
                         CONEntryGroup.CONEntryType.UnpackedCONEntry => UnpackedRBCONEntry.ForceDeserialize(in root, name, ref node.Slice, strings),
                         CONEntryGroup.CONEntryType.UnpackedPKGEntry => UnpackedRBPKGEntry.ForceDeserialize(in root, name, ref node.Slice, strings),
                         _ => throw new InvalidOperationException($"Invalid CON entry type {type} in cache!")

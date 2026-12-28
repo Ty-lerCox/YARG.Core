@@ -549,14 +549,21 @@ namespace YARG.Core.Audio
 
         public static List<InputDeviceInfo> GetAllInputDevices()
         {
+            AudioManager instance;
             lock (_instanceLock)
             {
                 if (_instance == null)
                 {
                     throw new NotInitializedException();
                 }
-                return _instance.GetAllInputDevices();
+
+                instance = _instance;
             }
+
+            // Input enumeration can probe hardware channels for seconds on background threads
+            // (e.g. MicrophoneWatcher). Never hold _instanceLock across it or Update() will
+            // stall Unity's main thread on startup and hot-plug polls.
+            return instance.GetAllInputDevices();
         }
 
         public static MicDevice? CreateInputDevice(InputDeviceInfo device)
