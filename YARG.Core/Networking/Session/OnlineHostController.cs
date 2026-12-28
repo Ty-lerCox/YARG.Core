@@ -1141,6 +1141,7 @@ namespace YARG.Core.Networking.Session
                 LibrarySyncPercent = 100,
                 Activity = _hostActivity,
                 IsReady = _hostIsReady,
+                PeerBitIndex = 0,
             });
 
             foreach (var p in _peers.Values)
@@ -1158,6 +1159,7 @@ namespace YARG.Core.Networking.Session
                     LibrarySyncPercent = p.LibrarySyncPercent,
                     Activity = p.Activity,
                     IsReady = p.IsReady,
+                    PeerBitIndex = (byte) Math.Clamp(p.PeerBitIndex, 0, 7),
                 });
             }
 

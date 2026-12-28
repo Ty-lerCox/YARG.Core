@@ -200,6 +200,7 @@ namespace YARG.Core.Networking.Protocol
         public byte LibrarySyncPercent = 100;
         public OnlinePeerActivity Activity = OnlinePeerActivity.InLobby;
         public bool IsReady = true;
+        public byte PeerBitIndex;
 
         public void Serialize(NetBufferWriter w)
         {
@@ -214,6 +215,7 @@ namespace YARG.Core.Networking.Protocol
             w.WriteByte(LibrarySyncPercent);
             w.WriteByte((byte) Activity);
             w.WriteBool(IsReady);
+            w.WriteByte(PeerBitIndex);
         }
 
         public static NetPeerSummary Deserialize(ref NetBufferReader r) => new()
@@ -229,6 +231,7 @@ namespace YARG.Core.Networking.Protocol
             LibrarySyncPercent = r.ReadByte(),
             Activity = (OnlinePeerActivity) r.ReadByte(),
             IsReady = r.ReadBool(),
+            PeerBitIndex = r.ReadByte(),
         };
     }
 
