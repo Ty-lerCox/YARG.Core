@@ -64,7 +64,8 @@ namespace YARG.Core.Audio
             {
                 if (!_disposed)
                 {
-                    if (_clampVolume && volume < MINIMUM_STEM_VOLUME)
+                    bool explicitUserMute = GlobalAudioHandler.GetVolumeSetting(Stem) <= 0.0001;
+                    if (_clampVolume && !explicitUserMute && volume < MINIMUM_STEM_VOLUME)
                     {
                         volume = MINIMUM_STEM_VOLUME;
                     }
