@@ -10,35 +10,47 @@ namespace YARG.Core.UnitTests.Chart
     public class RuntimeTransposeTests
     {
         [Test]
+        public void DefaultPureDigitalTranspose_KeepOriginalCapo_Capo4()
+        {
+            // Default behavior (smartCapoSubtraction: false): keep physical capo on Fret 4, shift monitor full -6 st
+            var defaultPlan = RealGuitarTranspose.Compute(originalCapo: 4, uniformTuningOffset: 0, songTranspose: -6);
+            Assert.That(defaultPlan.SmartCapoSubtraction, Is.False);
+            Assert.That(defaultPlan.CapoDrop, Is.EqualTo(0));
+            Assert.That(defaultPlan.EffectiveCapo, Is.EqualTo(4));
+            Assert.That(defaultPlan.GuitarMonitorShift, Is.EqualTo(-6));
+        }
+
+        [Test]
         public void SmartCapoSubtraction_Wonderwall_Capo2()
         {
+            // Opt-in Smart Capo Subtraction (smartCapoSubtraction: true):
             // Wonderwall: Capo 2, Standard E, Key Shift -4 -> Capo OFF (0), Guitar Monitor -2
-            var planMinus4 = RealGuitarTranspose.Compute(originalCapo: 2, uniformTuningOffset: 0, songTranspose: -4);
+            var planMinus4 = RealGuitarTranspose.Compute(originalCapo: 2, uniformTuningOffset: 0, songTranspose: -4, smartCapoSubtraction: true);
             Assert.That(planMinus4.CapoDrop, Is.EqualTo(2));
             Assert.That(planMinus4.EffectiveCapo, Is.EqualTo(0));
             Assert.That(planMinus4.GuitarMonitorShift, Is.EqualTo(-2));
             Assert.That(planMinus4.DetectorTuningDelta, Is.EqualTo(0));
 
             // Key Shift -2 -> Capo OFF (0), Guitar Monitor 0 (zero DSP shift!)
-            var planMinus2 = RealGuitarTranspose.Compute(originalCapo: 2, uniformTuningOffset: 0, songTranspose: -2);
+            var planMinus2 = RealGuitarTranspose.Compute(originalCapo: 2, uniformTuningOffset: 0, songTranspose: -2, smartCapoSubtraction: true);
             Assert.That(planMinus2.CapoDrop, Is.EqualTo(2));
             Assert.That(planMinus2.EffectiveCapo, Is.EqualTo(0));
             Assert.That(planMinus2.GuitarMonitorShift, Is.EqualTo(0));
 
             // Key Shift -1 -> Capo 1, Guitar Monitor 0
-            var planMinus1 = RealGuitarTranspose.Compute(originalCapo: 2, uniformTuningOffset: 0, songTranspose: -1);
+            var planMinus1 = RealGuitarTranspose.Compute(originalCapo: 2, uniformTuningOffset: 0, songTranspose: -1, smartCapoSubtraction: true);
             Assert.That(planMinus1.CapoDrop, Is.EqualTo(1));
             Assert.That(planMinus1.EffectiveCapo, Is.EqualTo(1));
             Assert.That(planMinus1.GuitarMonitorShift, Is.EqualTo(0));
 
             // Key Shift 0 -> Capo 2, Guitar Monitor 0
-            var plan0 = RealGuitarTranspose.Compute(originalCapo: 2, uniformTuningOffset: 0, songTranspose: 0);
+            var plan0 = RealGuitarTranspose.Compute(originalCapo: 2, uniformTuningOffset: 0, songTranspose: 0, smartCapoSubtraction: true);
             Assert.That(plan0.CapoDrop, Is.EqualTo(0));
             Assert.That(plan0.EffectiveCapo, Is.EqualTo(2));
             Assert.That(plan0.GuitarMonitorShift, Is.EqualTo(0));
 
             // Key Shift +2 -> Capo stays 2, Guitar Monitor +2
-            var planPlus2 = RealGuitarTranspose.Compute(originalCapo: 2, uniformTuningOffset: 0, songTranspose: 2);
+            var planPlus2 = RealGuitarTranspose.Compute(originalCapo: 2, uniformTuningOffset: 0, songTranspose: 2, smartCapoSubtraction: true);
             Assert.That(planPlus2.CapoDrop, Is.EqualTo(0));
             Assert.That(planPlus2.EffectiveCapo, Is.EqualTo(2));
             Assert.That(planPlus2.GuitarMonitorShift, Is.EqualTo(2));

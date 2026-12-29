@@ -38,7 +38,7 @@ namespace YARG.Core.Chart.RealGuitar
             int capoDrop,
             int effectiveCapo,
             int guitarMonitorShift,
-            bool smartCapoSubtraction = true)
+            bool smartCapoSubtraction = false)
         {
             SongTranspose = songTranspose;
             OriginalCapo = originalCapo;
@@ -71,25 +71,34 @@ namespace YARG.Core.Chart.RealGuitar
         }
 
         /// <summary>
-        /// Explicit live capo action banner for the Pause HUD &amp; Pre-Song Lobby whenever a Real Guitar
-        /// player shifts song key or toggles Smart Capo Auto-Drop vs. Keep Original Capo.
+        /// Explicit live capo &amp; digital shift banner for the Pause HUD &amp; Pre-Song Lobby:
+        /// - Default (<c>SmartCapoSubtraction == false</c>, Pure Digital Transpose / Keep Original Capo):
+        ///   <c>CAPO FRET 4 · DIGITAL SHIFT -6 ST</c>
+        /// - Opt-in (<c>SmartCapoSubtraction == true</c>, Smart Capo Auto-Drop):
+        ///   <c>SMART CAPO: REMOVE CAPO -&gt; OPEN · MONITOR -2 ST</c>
         /// </summary>
         public string FormatCapoStatusBanner()
         {
+            if (!SmartCapoSubtraction)
+            {
+                string digitalPart = GuitarMonitorShift != 0
+                    ? $"DIGITAL SHIFT {GuitarMonitorShift:+0;-0} ST"
+                    : "DIRECT (0 ST)";
+
+                return OriginalCapo > 0
+                    ? $"CAPO FRET {OriginalCapo} · {digitalPart}"
+                    : $"OPEN NECK · {digitalPart}";
+            }
+
             string monitorPart = GuitarMonitorShift != 0
-                ? $"Monitor {GuitarMonitorShift:+0;-0} st"
-                : "Direct Monitor (0 st)";
+                ? $"MONITOR {GuitarMonitorShift:+0;-0} ST"
+                : "DIRECT MONITOR (0 ST)";
 
             if (OriginalCapo > 0)
             {
-                if (!SmartCapoSubtraction)
-                {
-                    return $"KEEP CAPO ON: Fret {OriginalCapo} (Unchanged) · {monitorPart}";
-                }
-
                 if (CapoDrop > 0 && EffectiveCapo == 0)
                 {
-                    return $"SMART CAPO: REMOVE CAPO (Fret {OriginalCapo} -> Open) · {monitorPart}";
+                    return $"SMART CAPO: REMOVE CAPO -> OPEN · {monitorPart}";
                 }
 
                 if (CapoDrop > 0)
@@ -97,10 +106,10 @@ namespace YARG.Core.Chart.RealGuitar
                     return $"SMART CAPO: MOVE CAPO (Fret {OriginalCapo} -> Fret {EffectiveCapo}) · {monitorPart}";
                 }
 
-                return $"SMART CAPO: KEEP CAPO (Fret {OriginalCapo}) · {monitorPart}";
+                return $"SMART CAPO: KEEP CAPO FRET {OriginalCapo} · {monitorPart}";
             }
 
-            return $"OPEN NECK (No Capo) · {monitorPart}";
+            return $"OPEN NECK · {monitorPart}";
         }
     }
 
@@ -140,18 +149,19 @@ namespace YARG.Core.Chart.RealGuitar
         }
 
         /// <summary>
-        /// Computes Smart Capo Subtraction + Virtual Standard E Tuning + GuitarMonitor pitch shift.
-        /// When <paramref name="smartCapoSubtraction"/> is true and transposing downward on a capoed
-        /// arrangement, lowers the physical capo first before applying any remaining digital pitch shift
-        /// to the monitored guitar audio. When false ("Keep Original Capo"), keeps <c>EffectiveCapo == OriginalCapo</c>
-        /// and shifts the full <c>SongTranspose</c> on <c>GuitarMonitorShift</c>.
+        /// Computes Real Guitar runtime transpose plan:
+        /// - Default (<paramref name="smartCapoSubtraction"/> = <c>false</c>, Keep Original Capo / Pure Digital Transpose):
+        ///   never asks the guitarist to move or remove their capo (<c>EffectiveCapo = OriginalCapo</c>, <c>CapoDrop = 0</c>)
+        ///   and shifts the full <c>SongTranspose</c> on <c>GuitarMonitorShift</c> like a drop pedal.
+        /// - Opt-in (<paramref name="smartCapoSubtraction"/> = <c>true</c>, Smart Capo Auto-Drop):
+        ///   lowers or removes the physical capo first on negative shifts before shifting <c>GuitarMonitorShift</c>.
         /// </summary>
         public static RealGuitarTransposePlan Compute(
             int originalCapo,
             int uniformTuningOffset,
             int songTranspose,
             bool keepStandardTuning = true,
-            bool smartCapoSubtraction = true)
+            bool smartCapoSubtraction = false)
         {
             int clampedSong = Math.Clamp(songTranspose, MIN_SEMITONES, MAX_SEMITONES);
             int clampedCapo = Math.Max(0, originalCapo);
@@ -180,7 +190,7 @@ namespace YARG.Core.Chart.RealGuitar
             RealGuitarArrangement? arrangement,
             int songTranspose,
             bool keepStandardTuning = true,
-            bool smartCapoSubtraction = true)
+            bool smartCapoSubtraction = false)
         {
             if (arrangement == null)
             {
