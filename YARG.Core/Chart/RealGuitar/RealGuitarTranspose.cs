@@ -111,12 +111,185 @@ namespace YARG.Core.Chart.RealGuitar
 
             return $"OPEN NECK · {monitorPart}";
         }
+
+        /// <summary>
+        /// Locked plain-English mode name for FretShift UI badges and switches:
+        /// - Default (<c>SmartCapoSubtraction == false</c>): <c>Keep Capo on Fret N (Drop Pedal)</c> (or <c>Keep Neck Open (Drop Pedal)</c>)
+        /// - Opt-in (<c>SmartCapoSubtraction == true</c>): <c>Move Physical Capo</c>
+        /// </summary>
+        public string FormatModeLabel()
+        {
+            if (!SmartCapoSubtraction)
+            {
+                return OriginalCapo > 0
+                    ? $"Keep Capo on Fret {OriginalCapo} (Drop Pedal)"
+                    : "Keep Neck Open (Drop Pedal)";
+            }
+
+            return "Move Physical Capo";
+        }
+
+        /// <summary>
+        /// Plain-English physical guitar instruction telling the player exactly where their physical capo clamp goes.
+        /// </summary>
+        public string FormatPhysicalCapoAction()
+        {
+            if (!SmartCapoSubtraction)
+            {
+                if (OriginalCapo > 0)
+                {
+                    return SongTranspose != 0
+                        ? $"Keep Capo on Fret {OriginalCapo}"
+                        : $"Clamp Capo on Fret {OriginalCapo}";
+                }
+
+                return "Open Neck (No Capo)";
+            }
+
+            if (OriginalCapo > 0)
+            {
+                if (CapoDrop > 0 && EffectiveCapo == 0)
+                {
+                    return $"Take Capo OFF (Was Fret {OriginalCapo})";
+                }
+
+                if (CapoDrop > 0)
+                {
+                    return $"Slide Capo to Fret {EffectiveCapo} (Was Fret {OriginalCapo})";
+                }
+
+                return $"Keep Capo on Fret {OriginalCapo}";
+            }
+
+            return "Open Neck (No Capo)";
+        }
+
+        /// <summary>
+        /// Plain-English headphone / drop-pedal audio monitoring summary (replaces raw DSP 'Monitor -N st' jargon).
+        /// </summary>
+        public string FormatDropPedalSummary()
+        {
+            return GuitarMonitorShift != 0
+                ? $"Drop Pedal {GuitarMonitorShift:+0;-0} st"
+                : "Natural Tone (0 st)";
+        }
+
+        /// <summary>
+        /// Explicit badge text when <see cref="VirtualStandardTuning"/> keeps a uniformly detuned song (e.g. Eb/D-Std)
+        /// in Standard E and shifts monitoring digitally instead. Empty when not active.
+        /// </summary>
+        public string FormatVirtualTuningBadge()
+        {
+            return VirtualStandardTuning && UniformTuningOffset != 0
+                ? $"Stay in Standard E (Drop Pedal {UniformTuningOffset:+0;-0} st)"
+                : string.Empty;
+        }
+
+        /// <summary>
+        /// Single-line plain-English status summary combining physical capo placement and drop-pedal shift.
+        /// Never contains em dashes.
+        /// </summary>
+        public string FormatPlainEnglishBanner()
+        {
+            string physical = FormatPhysicalCapoAction();
+            string pedal = FormatDropPedalSummary();
+            if (SmartCapoSubtraction && OriginalCapo > 0)
+            {
+                return $"Move Physical Capo: {physical} \u00B7 {pedal}";
+            }
+
+            if (!SmartCapoSubtraction && OriginalCapo > 0 && GuitarMonitorShift != 0)
+            {
+                return $"Keep Capo on Fret {OriginalCapo} (Drop Pedal {GuitarMonitorShift:+0;-0} st)";
+            }
+
+            return $"{physical} \u00B7 {pedal}";
+        }
     }
 
     public static class RealGuitarTranspose
     {
         public const int MIN_SEMITONES = -6;
         public const int MAX_SEMITONES = 6;
+
+        /// <summary>Maximum allowed 1-click Auto-Trim Capo Pitch compensation in cents (+/-30c).</summary>
+        public const double MAX_CAPO_TRIM_CENTS = 30.0;
+
+        /// <summary>Step 2 post-capo 6-string strum check upper clean threshold (+20c) before holding with coaching.</summary>
+        public const double STRUM_CHECK_HOLD_SHARP_CENTS = 20.0;
+
+        /// <summary>Step 2 post-capo 6-string strum check lower clean threshold (-15c) before holding with coaching.</summary>
+        public const double STRUM_CHECK_HOLD_FLAT_CENTS = -15.0;
+
+        /// <summary>In-song rolling pitch drift threshold (+/-18c) for proactive highway coaching when misses occur.</summary>
+        public const double PITCH_HEALTH_WARN_CENTS = 18.0;
+
+        /// <summary>Clamps a measured capo pitch trim offset safely within [-30, +30] cents.</summary>
+        public static double ClampCapoTrimCents(double cents)
+        {
+            if (!double.IsFinite(cents))
+            {
+                return 0.0;
+            }
+
+            return Math.Clamp(cents, -MAX_CAPO_TRIM_CENTS, MAX_CAPO_TRIM_CENTS);
+        }
+
+        /// <summary>
+        /// Computes the exact expected sounding MIDI pitch for a string and highway fret, incorporating
+        /// virtual standard tuning delta, effective capo for open strings, chart cent offset, and optional
+        /// session Capo Pitch Trim (active only when <paramref name="effectiveCapo"/> &gt; 0, capped at +/-30c).
+        /// </summary>
+        public static double ComputeExpectedNoteMidi(
+            int openStringMidi,
+            int detectorTuningDelta,
+            int effectiveCapo,
+            int highwayFret,
+            double arrangementCentOffset,
+            double capoTrimCents = 0.0)
+        {
+            int clampedCapo = Math.Max(0, effectiveCapo);
+            int physicalFret = highwayFret <= 0 ? clampedCapo : highwayFret;
+            double activeTrim = clampedCapo > 0 ? ClampCapoTrimCents(capoTrimCents) : 0.0;
+            return openStringMidi + detectorTuningDelta + physicalFret + (arrangementCentOffset + activeTrim) / 100.0;
+        }
+
+        /// <summary>
+        /// Formats the primary fret number displayed on the 3D highway / notes when a capo is active:
+        /// - Default (<paramref name="capoRelativePrimary"/> = <c>false</c>): physical neck fret (<c>5, 6, 7</c>).
+        /// - Opt-in (<paramref name="capoRelativePrimary"/> = <c>true</c>): capo-relative fret (<c>1, 2, 3</c>).
+        /// </summary>
+        public static string FormatPrimaryFretLabel(int physicalFret, int effectiveCapo, bool capoRelativePrimary)
+        {
+            if (physicalFret <= 0)
+            {
+                return "0";
+            }
+
+            if (capoRelativePrimary && effectiveCapo > 0 && physicalFret > effectiveCapo)
+            {
+                return (physicalFret - effectiveCapo).ToString();
+            }
+
+            return physicalFret.ToString();
+        }
+
+        /// <summary>
+        /// Formats the secondary hint label displayed beside visible frets past an active capo:
+        /// - Default (<paramref name="capoRelativePrimary"/> = <c>false</c>): <c>(+1), (+2), (+3)</c>.
+        /// - Opt-in (<paramref name="capoRelativePrimary"/> = <c>true</c>): physical fret hint <c>(5), (6), (7)</c>.
+        /// </summary>
+        public static string FormatSecondaryFretHint(int physicalFret, int effectiveCapo, bool capoRelativePrimary)
+        {
+            if (effectiveCapo <= 0 || physicalFret <= effectiveCapo)
+            {
+                return string.Empty;
+            }
+
+            return capoRelativePrimary
+                ? $"({physicalFret})"
+                : $"(+{physicalFret - effectiveCapo})";
+        }
 
         /// <summary>
         /// Returns the common semitone tuning offset if every active string is shifted by the exact

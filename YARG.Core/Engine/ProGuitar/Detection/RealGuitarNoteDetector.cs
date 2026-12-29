@@ -66,6 +66,44 @@ namespace YARG.Core.Engine.ProGuitar.Detection
     }
 
     /// <summary>
+    /// Summary of a Step 2 post-capo 6-string strum / brush intonation check across all active strings.
+    /// </summary>
+    public readonly struct CapoStrumEvaluation
+    {
+        public readonly int TargetCount;
+        public readonly int MeasuredCount;
+        public readonly bool AllStringsHeard;
+        public readonly bool StrumQuorumReached;
+        public readonly bool NeedsAttention;
+        public readonly int WorstStringIndex;
+        public readonly double WorstCents;
+        public readonly double AverageCents;
+        public readonly double RecommendedTrimCents;
+
+        public CapoStrumEvaluation(
+            int targetCount,
+            int measuredCount,
+            bool allStringsHeard,
+            bool strumQuorumReached,
+            bool needsAttention,
+            int worstStringIndex,
+            double worstCents,
+            double averageCents,
+            double recommendedTrimCents)
+        {
+            TargetCount = targetCount;
+            MeasuredCount = measuredCount;
+            AllStringsHeard = allStringsHeard;
+            StrumQuorumReached = strumQuorumReached;
+            NeedsAttention = needsAttention;
+            WorstStringIndex = worstStringIndex;
+            WorstCents = worstCents;
+            AverageCents = averageCents;
+            RecommendedTrimCents = recommendedTrimCents;
+        }
+    }
+
+    /// <summary>
     /// Listens to a real guitar or bass and decides, chord by chord, whether the notes the chart expects were
     /// played. Based on the approach of feedBack's note detection plugin (MIT licensed,
     /// github.com/got-feedback/feedBack-plugin-notedetect): single notes are checked by pitch (YIN), chords by
@@ -156,6 +194,12 @@ namespace YARG.Core.Engine.ProGuitar.Detection
         // Sustains being held: string → (fret, midi, end time, last time heard)
         private readonly Dictionary<int, (int Fret, double Midi, double End, double LastHeard)> _held = new();
 
+        /// <summary>
+        /// Sentinel value (<c>0.0</c>) for <see cref="TunerTarget"/> enabling full-range chromatic pitch detection
+        /// (used in the Capo Lab and Pause Live Mini-Tuner when no single string target is locked).
+        /// </summary>
+        public const double CHROMATIC_TUNER_TARGET = 0.0;
+
         /// <summary>The level (dBFS) of the most recent hop, for an input meter.</summary>
         public double CurrentLevelDb { get; private set; } = -120;
 
@@ -167,8 +211,8 @@ namespace YARG.Core.Engine.ProGuitar.Detection
         private int _tunerHop;
 
         /// <summary>
-        /// The string the tuner is listening for (MIDI, fractional), or NaN when not tuning. Thread safe enough:
-        /// the analysis thread only reads it.
+        /// The string the tuner is listening for (MIDI, fractional), <see cref="CHROMATIC_TUNER_TARGET"/> for
+        /// full-neck chromatic pitch detection, or NaN when not tuning.
         /// </summary>
         public double TunerTarget
         {
@@ -177,12 +221,227 @@ namespace YARG.Core.Engine.ProGuitar.Detection
         }
 
         private double _tunerMidi = double.NaN;
+        private double _tunerRawMidi = double.NaN;
 
         /// <summary>The pitch (MIDI, fractional) heard near <see cref="TunerTarget"/>, or NaN if none.</summary>
         public double TunerMidi
         {
             get => Interlocked.CompareExchange(ref _tunerMidi, 0, 0);
             private set => Interlocked.Exchange(ref _tunerMidi, value);
+        }
+
+        /// <summary>
+        /// Unfolded raw YIN pitch (MIDI, fractional) before +/-12 octave folding, used to detect when a player
+        /// accidentally left a capo clamped on Fret 1..7 during Step 1 open-string tuning.
+        /// </summary>
+        public double TunerRawMidi
+        {
+            get => Interlocked.CompareExchange(ref _tunerRawMidi, 0, 0);
+            private set => Interlocked.Exchange(ref _tunerRawMidi, value);
+        }
+
+        // Step 2 Post-Capo 6-String Strum / Brush Intonation Check (zero per-hop heap allocations)
+        private readonly object _capoCheckLock = new();
+        private readonly double[] _capoTargets = new double[6];
+        private readonly double[] _capoMeasuredCents = { double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN };
+        private int _capoTargetCount;
+        private volatile bool _capoCheckActive;
+
+        // In-song rolling intonation / pitch health tracker (persists across Pause so Pause HUD can display it)
+        private readonly object _intonationLock = new();
+        private readonly double[] _stringCentsBias = { double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, double.NaN };
+        private double _rollingCentsBias;
+        private volatile int _rollingPitchSampleCount;
+        private volatile int _recentIntonationMissCount;
+        private double _lastChordPeakCentsOffset = double.NaN;
+
+        /// <summary>Exponential moving average of signed pitch deviation in cents during gameplay.</summary>
+        public double RollingCentsBias => Interlocked.CompareExchange(ref _rollingCentsBias, 0, 0);
+
+        /// <summary>Number of pitched notes/chords contributing to <see cref="RollingCentsBias"/>.</summary>
+        public int RollingPitchSampleCount => _rollingPitchSampleCount;
+
+        /// <summary>Recent chord misses where spectral peaks sat sharp/flat near the +/-35c chord purity wall.</summary>
+        public int RecentIntonationMissCount => _recentIntonationMissCount;
+
+        /// <summary>Configures Step 2 post-capo 6-string strum/brush target pitches (openMidi + effectiveCapo).</summary>
+        public void SetCapoStrumTargets(ReadOnlySpan<double> targets)
+        {
+            lock (_capoCheckLock)
+            {
+                int count = Math.Min(targets.Length, _capoTargets.Length);
+                _capoTargetCount = count;
+                for (int i = 0; i < count; i++)
+                {
+                    _capoTargets[i] = targets[i];
+                    _capoMeasuredCents[i] = double.NaN;
+                }
+                for (int i = count; i < _capoMeasuredCents.Length; i++)
+                {
+                    _capoMeasuredCents[i] = double.NaN;
+                }
+                _capoCheckActive = count > 0;
+            }
+        }
+
+        /// <summary>Stops Step 2 post-capo strum measurement.</summary>
+        public void ClearCapoStrumTargets()
+        {
+            lock (_capoCheckLock)
+            {
+                _capoCheckActive = false;
+                _capoTargetCount = 0;
+                for (int i = 0; i < _capoMeasuredCents.Length; i++)
+                {
+                    _capoMeasuredCents[i] = double.NaN;
+                }
+            }
+        }
+
+        /// <summary>Copies current Step 2 per-string cent offsets into <paramref name="destination"/> and returns target count.</summary>
+        public int CopyCapoStrumCents(Span<double> destination)
+        {
+            lock (_capoCheckLock)
+            {
+                int count = Math.Min(_capoTargetCount, destination.Length);
+                for (int i = 0; i < count; i++)
+                {
+                    destination[i] = _capoMeasuredCents[i];
+                }
+                return count;
+            }
+        }
+
+        /// <summary>Copies rolling per-string gameplay cent biases into <paramref name="destination"/>.</summary>
+        public void CopyPerStringCentsBias(Span<double> destination)
+        {
+            lock (_intonationLock)
+            {
+                int count = Math.Min(_stringCentsBias.Length, destination.Length);
+                for (int i = 0; i < count; i++)
+                {
+                    destination[i] = _stringCentsBias[i];
+                }
+            }
+        }
+
+        /// <summary>Clears rolling gameplay intonation drift (for example right after applying Auto-Trim Capo Pitch).</summary>
+        public void ResetIntonationHealth()
+        {
+            lock (_intonationLock)
+            {
+                Interlocked.Exchange(ref _rollingCentsBias, 0.0);
+                _rollingPitchSampleCount = 0;
+                _recentIntonationMissCount = 0;
+                for (int i = 0; i < _stringCentsBias.Length; i++)
+                {
+                    _stringCentsBias[i] = double.NaN;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Detects whether a raw YIN pitch heard during Step 1 open-string tuning looks like a physical capo
+        /// accidentally left clamped on Frets 1..7 (within +/-42 cents of an integer semitone step above open target).
+        /// Returns the suspected capo fret (1..7), or 0 if none.
+        /// </summary>
+        public static int DetectSuspectedCapoFret(double openTargetMidi, double rawHeardMidi)
+        {
+            if (!double.IsFinite(openTargetMidi) || !double.IsFinite(rawHeardMidi))
+            {
+                return 0;
+            }
+
+            double diff = rawHeardMidi - openTargetMidi;
+            int nearestFret = (int) Math.Round(diff);
+            if (nearestFret >= 1 && nearestFret <= 7 && Math.Abs(diff - nearestFret) <= 0.42)
+            {
+                return nearestFret;
+            }
+
+            return 0;
+        }
+
+        /// <summary>
+        /// Evaluates Step 2 post-capo string cent measurements against the locked FretShift thresholds
+        /// (clean window [-15c, +20c], recommended 1-click Auto-Trim capped at +/-30c).
+        /// </summary>
+        public static CapoStrumEvaluation EvaluateCapoIntonation(
+            ReadOnlySpan<double> measuredCents,
+            double sharpHoldCents = 20.0,
+            double flatHoldCents = -15.0,
+            double maxTrimCents = 30.0)
+        {
+            int targetCount = measuredCents.Length;
+            if (targetCount <= 0)
+            {
+                return default;
+            }
+
+            Span<double> valid = stackalloc double[Math.Min(12, targetCount)];
+            int measured = 0;
+            bool needsAttention = false;
+            int worstIdx = -1;
+            double worstCents = 0.0;
+            double sum = 0.0;
+
+            for (int i = 0; i < targetCount && i < valid.Length; i++)
+            {
+                double c = measuredCents[i];
+                if (!double.IsFinite(c))
+                {
+                    continue;
+                }
+
+                valid[measured++] = c;
+                sum += c;
+                if (c > sharpHoldCents || c < flatHoldCents)
+                {
+                    needsAttention = true;
+                }
+
+                if (worstIdx < 0 || Math.Abs(c) > Math.Abs(worstCents))
+                {
+                    worstIdx = i;
+                    worstCents = c;
+                }
+            }
+
+            if (measured == 0)
+            {
+                return new CapoStrumEvaluation(targetCount, 0, false, false, false, -1, 0.0, 0.0, 0.0);
+            }
+
+            // Insertion-sort valid slice for exact median trim recommendation (robust against a single unpicked string)
+            for (int i = 1; i < measured; i++)
+            {
+                double key = valid[i];
+                int j = i - 1;
+                while (j >= 0 && valid[j] > key)
+                {
+                    valid[j + 1] = valid[j];
+                    j--;
+                }
+                valid[j + 1] = key;
+            }
+
+            double median = (measured & 1) == 1
+                ? valid[measured / 2]
+                : 0.5 * (valid[measured / 2 - 1] + valid[measured / 2]);
+            double avg = sum / measured;
+            double recommendedTrim = Math.Clamp(Math.Round(median), -maxTrimCents, maxTrimCents);
+            int quorumNeeded = targetCount >= 6 ? 5 : targetCount;
+
+            return new CapoStrumEvaluation(
+                targetCount: targetCount,
+                measuredCount: measured,
+                allStringsHeard: measured >= targetCount,
+                strumQuorumReached: measured >= quorumNeeded,
+                needsAttention: needsAttention,
+                worstStringIndex: worstIdx,
+                worstCents: worstCents,
+                averageCents: avg,
+                recommendedTrimCents: recommendedTrim);
         }
 
         public RealGuitarNoteDetector(int sampleRate)
@@ -252,20 +511,36 @@ namespace YARG.Core.Engine.ProGuitar.Detection
             {
                 CurrentMidi = double.NaN;
                 TunerMidi = double.NaN;
+                TunerRawMidi = double.NaN;
                 return;
             }
 
             double tunerTarget = TunerTarget;
             if (!double.IsNaN(tunerTarget) && (++_tunerHop & 3) == 0)
             {
-                // Fold octave slips back next to the target, so the tuner's needle doesn't jump
-                double midi = DetectPitch(tunerTarget);
-                if (!double.IsNaN(midi))
+                if (tunerTarget == CHROMATIC_TUNER_TARGET)
                 {
-                    while (midi - tunerTarget > 6) midi -= 12;
-                    while (tunerTarget - midi > 6) midi += 12;
+                    double chrom = DetectChromaticPitch();
+                    TunerRawMidi = chrom;
+                    TunerMidi = chrom;
                 }
-                TunerMidi = midi;
+                else
+                {
+                    // Preserve raw unfolded pitch for Capo-Left-On detection, then fold > 6 st octave slips
+                    double midi = DetectPitch(tunerTarget);
+                    TunerRawMidi = midi;
+                    if (!double.IsNaN(midi))
+                    {
+                        while (midi - tunerTarget > 6) midi -= 12;
+                        while (tunerTarget - midi > 6) midi += 12;
+                    }
+                    TunerMidi = midi;
+                }
+            }
+
+            if (_capoCheckActive && (_hopCount & 1) == 0)
+            {
+                AnalyzeCapoStrumCheck();
             }
 
             // The analysis window is centred about half a pitch window before now
@@ -361,10 +636,23 @@ namespace YARG.Core.Engine.ProGuitar.Detection
                 {
                     // Accept octave errors: the detector sometimes locks onto the 2nd harmonic (or a sub-octave)
                     double error = midi - note.Midi;
+                    double bestFolded = error;
                     foreach (double octave in new[] { 0.0, -12.0, 12.0 })
                     {
-                        if (Math.Abs(error + octave) <= PitchTolerance)
-                            return true;
+                        if (Math.Abs(error + octave) < Math.Abs(bestFolded))
+                        {
+                            bestFolded = error + octave;
+                        }
+                    }
+
+                    if (Math.Abs(bestFolded) <= 0.48)
+                    {
+                        RecordIntonationSample(bestFolded * 100.0, note.String, missedFromPitchDrift: Math.Abs(bestFolded) > PitchTolerance);
+                    }
+
+                    if (Math.Abs(bestFolded) <= PitchTolerance)
+                    {
+                        return true;
                     }
                 }
 
@@ -411,7 +699,17 @@ namespace YARG.Core.Engine.ProGuitar.Detection
             _lastRinging = ringing;
             _lastMissing = missing.Length > 0 ? "not heard: " + missing : "";
             if (ringing < Math.Ceiling(chord.Notes.Length * ChordLeniency - 1e-9))
+            {
+                if (ringing >= 2)
+                {
+                    ExplainedShare(chord);
+                    if (double.IsFinite(_lastChordPeakCentsOffset) && Math.Abs(_lastChordPeakCentsOffset) >= 18.0)
+                    {
+                        RecordIntonationSample(_lastChordPeakCentsOffset, -1, missedFromPitchDrift: true);
+                    }
+                }
                 return false;
+            }
 
             // The right notes are there; now make sure other notes aren't (most chords "contain" open strings'
             // octaves and harmonics, so a wrong chord can pass the check above)
@@ -419,8 +717,16 @@ namespace YARG.Core.Engine.ProGuitar.Detection
             NotePurity(chord, purity);
             if (purity < ChordPurity)
             {
+                if (double.IsFinite(_lastChordPeakCentsOffset) && Math.Abs(_lastChordPeakCentsOffset) >= 18.0)
+                {
+                    RecordIntonationSample(_lastChordPeakCentsOffset, -1, missedFromPitchDrift: true);
+                }
                 _lastMissing = $"other notes ringing (best {_bestPurity[chord.Id] * 100:0}% of the sound fit, needed {ChordPurity * 100:0}%)";
                 return false;
+            }
+            if (double.IsFinite(_lastChordPeakCentsOffset))
+            {
+                RecordIntonationSample(_lastChordPeakCentsOffset, -1, missedFromPitchDrift: false);
             }
             RecordHitPurity(purity);
             return true;
@@ -592,6 +898,256 @@ namespace YARG.Core.Engine.ProGuitar.Detection
             return 69 + 12 * Math.Log(frequency / 440, 2);
         }
 
+        /// <summary>
+        /// Full-range chromatic YIN pitch detection across the guitar/bass spectrum (35 Hz..1400 Hz) using the
+        /// full 4096-sample window so low strings and high capoed strings resolve cleanly without a target hint.
+        /// </summary>
+        private double DetectChromaticPitch()
+        {
+            const double threshold = 0.15;
+            int half = WINDOW / 2;
+            int minLag = Math.Max(2, (int) (SampleRate / MAX_FREQUENCY));
+            int maxLag = Math.Min(half - 1, (int) (SampleRate / MIN_FREQUENCY));
+            if (maxLag <= minLag)
+            {
+                return double.NaN;
+            }
+
+            _yin[0] = 1;
+            double running = 0;
+            for (int lag = 1; lag <= maxLag; lag++)
+            {
+                double sum = 0;
+                for (int i = 0; i < half; i++)
+                {
+                    double delta = _window[i] - _window[i + lag];
+                    sum += delta * delta;
+                }
+                running += sum;
+                _yin[lag] = running > 0 ? (float) (sum * lag / running) : 1f;
+            }
+
+            int best = -1;
+            for (int lag = minLag; lag <= maxLag; lag++)
+            {
+                if (_yin[lag] < threshold)
+                {
+                    while (lag + 1 <= maxLag && _yin[lag + 1] < _yin[lag])
+                    {
+                        lag++;
+                    }
+                    best = lag;
+                    break;
+                }
+            }
+            if (best < 0)
+            {
+                return double.NaN;
+            }
+
+            double refined = best;
+            if (best > 1 && best < maxLag)
+            {
+                double a = _yin[best - 1], b = _yin[best], c = _yin[best + 1];
+                double denominator = a - 2 * b + c;
+                if (Math.Abs(denominator) > 1e-12)
+                {
+                    refined = best + 0.5 * (a - c) / denominator;
+                }
+            }
+
+            double frequency = SampleRate / refined;
+            return 69 + 12 * Math.Log(frequency / 440, 2);
+        }
+
+        private void RecordIntonationSample(double cents, int stringIndex, bool missedFromPitchDrift)
+        {
+            if (!double.IsFinite(cents) || Math.Abs(cents) > 49.0)
+            {
+                return;
+            }
+
+            lock (_intonationLock)
+            {
+                int prevCount = _rollingPitchSampleCount;
+                double current = Interlocked.CompareExchange(ref _rollingCentsBias, 0, 0);
+                double next = prevCount == 0 ? cents : current + (cents - current) * 0.22;
+                Interlocked.Exchange(ref _rollingCentsBias, next);
+                _rollingPitchSampleCount = prevCount + 1;
+
+                if (stringIndex >= 0 && stringIndex < _stringCentsBias.Length)
+                {
+                    double prevStr = _stringCentsBias[stringIndex];
+                    _stringCentsBias[stringIndex] = double.IsNaN(prevStr) ? cents : prevStr + (cents - prevStr) * 0.30;
+                }
+
+                if (missedFromPitchDrift)
+                {
+                    _recentIntonationMissCount = Math.Min(20, _recentIntonationMissCount + 1);
+                }
+                else if (Math.Abs(cents) <= 15.0 && _recentIntonationMissCount > 0)
+                {
+                    _recentIntonationMissCount--;
+                }
+            }
+        }
+
+        private void AnalyzeCapoStrumCheck()
+        {
+            Span<double> targets = stackalloc double[6];
+            int count;
+            lock (_capoCheckLock)
+            {
+                if (!_capoCheckActive || _capoTargetCount <= 0)
+                {
+                    return;
+                }
+                count = Math.Min(_capoTargetCount, 6);
+                for (int i = 0; i < count; i++)
+                {
+                    targets[i] = _capoTargets[i];
+                }
+            }
+
+            // 1. Single-string / arpeggiated brush pass (high-precision YIN when one string dominates)
+            double yinMidi = DetectChromaticPitch();
+            int yinMatchedString = -1;
+            double yinCents = double.NaN;
+            if (double.IsFinite(yinMidi))
+            {
+                double bestDist = 0.45;
+                for (int s = 0; s < count; s++)
+                {
+                    double dist = Math.Abs(yinMidi - targets[s]);
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        yinMatchedString = s;
+                        yinCents = (yinMidi - targets[s]) * 100.0;
+                    }
+                }
+            }
+
+            // 2. Simultaneous 6-string strum pass via isolated harmonic log-power parabolic peak interpolation
+            EnsureSpectrum();
+            double binWidth = SampleRate / (double) WINDOW;
+            int lowBin = Math.Max(2, (int) (75.0 / binWidth));
+            int highBin = Math.Min(_power.Length - 2, (int) (2800.0 / binWidth));
+            double strongest = 0.0;
+            for (int b = lowBin; b <= highBin; b++)
+            {
+                if (_power[b] > strongest) strongest = _power[b];
+            }
+
+            Span<double> specCents = stackalloc double[6];
+            for (int s = 0; s < 6; s++) specCents[s] = double.NaN;
+
+            if (strongest > 0.0)
+            {
+                for (int s = 0; s < count; s++)
+                {
+                    if (!IsRinging(targets[s], 0.018))
+                    {
+                        continue;
+                    }
+
+                    double f0 = 440.0 * Math.Pow(2.0, (targets[s] - 69.0) / 12.0);
+                    double weightedCentsSum = 0.0;
+                    double weightTotal = 0.0;
+
+                    for (int h = 1; h <= 4; h++)
+                    {
+                        double expectedFreq = f0 * h;
+                        if (expectedFreq < 90.0 || expectedFreq > 2700.0)
+                        {
+                            continue;
+                        }
+
+                        double expectedHarmMidi = targets[s] + 12.0 * Math.Log(h, 2.0);
+                        // Skip harmonics that collide with any other string's 1..4 harmonics so low E never masks B or high e
+                        bool collides = false;
+                        for (int other = 0; other < count; other++)
+                        {
+                            if (other == s) continue;
+                            for (int oh = 1; oh <= 4; oh++)
+                            {
+                                double otherHarmMidi = targets[other] + 12.0 * Math.Log(oh, 2.0);
+                                if (Math.Abs(expectedHarmMidi - otherHarmMidi) < 0.55)
+                                {
+                                    collides = true;
+                                    break;
+                                }
+                            }
+                            if (collides) break;
+                        }
+                        if (collides)
+                        {
+                            continue;
+                        }
+
+                        double lowSearchHz = expectedFreq * Math.Pow(2.0, -0.45 / 12.0);
+                        double highSearchHz = expectedFreq * Math.Pow(2.0, 0.45 / 12.0);
+                        int bFrom = Math.Max(lowBin, (int) Math.Floor(lowSearchHz / binWidth));
+                        int bTo = Math.Min(highBin, (int) Math.Ceiling(highSearchHz / binWidth));
+
+                        int bestBin = -1;
+                        float bestPow = 0f;
+                        for (int b = bFrom; b <= bTo; b++)
+                        {
+                            float p = _power[b];
+                            if (p >= strongest * 0.015 && p >= _power[b - 1] && p >= _power[b + 1] && p > bestPow)
+                            {
+                                bestPow = p;
+                                bestBin = b;
+                            }
+                        }
+
+                        if (bestBin > 1 && bestBin < _power.Length - 1)
+                        {
+                            double a = Math.Log(_power[bestBin - 1] + 1e-20);
+                            double b = Math.Log(_power[bestBin] + 1e-20);
+                            double c = Math.Log(_power[bestBin + 1] + 1e-20);
+                            double denom = a - 2.0 * b + c;
+                            double offset = Math.Abs(denom) > 1e-12 ? 0.5 * (a - c) / denom : 0.0;
+                            double peakHz = (bestBin + offset) * binWidth;
+                            double peakMidi = 69.0 + 12.0 * Math.Log(peakHz / 440.0, 2.0);
+                            double cents = (peakMidi - expectedHarmMidi) * 100.0;
+                            if (Math.Abs(cents) <= 45.0)
+                            {
+                                weightedCentsSum += cents * bestPow;
+                                weightTotal += bestPow;
+                            }
+                        }
+                    }
+
+                    if (weightTotal > 0.0)
+                    {
+                        specCents[s] = weightedCentsSum / weightTotal;
+                    }
+                }
+            }
+
+            lock (_capoCheckLock)
+            {
+                if (!_capoCheckActive)
+                {
+                    return;
+                }
+
+                for (int s = 0; s < count; s++)
+                {
+                    double sample = (s == yinMatchedString && double.IsFinite(yinCents))
+                        ? yinCents
+                        : specCents[s];
+                    if (double.IsFinite(sample))
+                    {
+                        double prev = _capoMeasuredCents[s];
+                        _capoMeasuredCents[s] = double.IsNaN(prev) ? sample : prev + (sample - prev) * 0.40;
+                    }
+                }
+            }
+        }
+
         // ------------------------------------------------------------------------------------------------
         // Spectrum and per-string energy
 
@@ -692,6 +1248,7 @@ namespace YARG.Core.Engine.ProGuitar.Detection
                 return 0;
 
             double total = 0, explained = 0;
+            double driftWeightedCents = 0, driftWeight = 0;
             for (int bin = low; bin <= high; bin++)
             {
                 float p = _power[bin];
@@ -707,8 +1264,38 @@ namespace YARG.Core.Engine.ProGuitar.Detection
                 total += energy;
                 if (FitsChord(chord, frequency))
                     explained += energy;
+
+                if (p >= strongest * 0.08 && TryFindNearestChordHarmonicOffsetCents(chord, frequency, out double peakCents))
+                {
+                    driftWeightedCents += peakCents * energy;
+                    driftWeight += energy;
+                }
             }
+            _lastChordPeakCentsOffset = driftWeight > 0 ? driftWeightedCents / driftWeight : double.NaN;
             return total > 0 ? explained / total : 0;
+        }
+
+        private static bool TryFindNearestChordHarmonicOffsetCents(ExpectedChord chord, double frequency, out double centsOffset)
+        {
+            centsOffset = double.NaN;
+            double midi = 69.0 + 12.0 * Math.Log(frequency / 440.0, 2.0);
+            double bestAbs = 0.46; // +/- 46 cents captures sharp capo pulls (> 35c) right past FitsChord's boundary
+            bool found = false;
+            foreach (var note in chord.Notes)
+            {
+                for (int harmonic = 1; harmonic <= 6; harmonic++)
+                {
+                    double diff = midi - (note.Midi + 12.0 * Math.Log(harmonic, 2.0));
+                    double abs = Math.Abs(diff);
+                    if (abs < bestAbs)
+                    {
+                        bestAbs = abs;
+                        centsOffset = diff * 100.0;
+                        found = true;
+                    }
+                }
+            }
+            return found;
         }
 
         /// <summary>Whether a frequency is (within 35 cents) one of the chord's notes or their first 12 harmonics.</summary>
