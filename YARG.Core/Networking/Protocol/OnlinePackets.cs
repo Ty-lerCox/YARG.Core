@@ -12,6 +12,8 @@ namespace YARG.Core.Networking.Protocol
         public const string CONNECTION_PREFIX = "FretShift.Online.v1|";
         public const int MAX_CONNECTED_PEERS = 4; // Host + up to 3 remote PCs = 4 peers (up to 8 seats total)
         public const int MAX_TOTAL_SEATS = 8;
+        public const int MAX_SIMULTANEOUS_VOCALISTS = 2;
+        public const string MAX_VOCALISTS_NOTICE = "Max 2 vocalists on stage (unseat one to swap)";
         public const int MAX_LIBRARY_CHUNK_ENTRIES = 36; // <= ~1,120 bytes (safely under 1280B Tailscale MTU)
         public const int DEFAULT_TELEMETRY_HZ = 20;
         public const int INPUT_BATCH_SEND_HZ = 30; // ~33 ms cadence with rolling ~160 ms redundancy
@@ -162,6 +164,9 @@ namespace YARG.Core.Networking.Protocol
         public bool IsReady;
         public bool IsBot;
         public bool OptedIntoWager;
+        public byte VocalMinMidi;
+        public byte VocalMaxMidi;
+        public byte VocalChartPreference;
 
         public void Serialize(NetBufferWriter w)
         {
@@ -178,6 +183,9 @@ namespace YARG.Core.Networking.Protocol
             w.WriteBool(IsReady);
             w.WriteBool(IsBot);
             w.WriteBool(OptedIntoWager);
+            w.WriteByte(VocalMinMidi);
+            w.WriteByte(VocalMaxMidi);
+            w.WriteByte(VocalChartPreference);
         }
 
         public static NetSeatDescriptor Deserialize(ref NetBufferReader r) => new()
@@ -195,6 +203,9 @@ namespace YARG.Core.Networking.Protocol
             IsReady = r.ReadBool(),
             IsBot = r.ReadBool(),
             OptedIntoWager = r.ReadBool(),
+            VocalMinMidi = r.ReadByte(),
+            VocalMaxMidi = r.ReadByte(),
+            VocalChartPreference = r.ReadByte(),
         };
 
         public NetSeatDescriptor Clone() => new()
@@ -212,6 +223,9 @@ namespace YARG.Core.Networking.Protocol
             IsReady = IsReady,
             IsBot = IsBot,
             OptedIntoWager = OptedIntoWager,
+            VocalMinMidi = VocalMinMidi,
+            VocalMaxMidi = VocalMaxMidi,
+            VocalChartPreference = VocalChartPreference,
         };
     }
 

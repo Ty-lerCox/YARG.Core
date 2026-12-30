@@ -217,12 +217,57 @@ namespace YARG.Core.Networking.Session
             }
         }
 
+        public static bool IsVocalSeat(NetSeatDescriptor? seat) =>
+            seat != null &&
+            (seat.GameMode == GameMode.Vocals ||
+             seat.Instrument == Instrument.Vocals ||
+             seat.Instrument == Instrument.Harmony ||
+             seat.Instrument == Instrument.PartyVocals);
+
+        private int CountHostVocalSeats()
+        {
+            int count = 0;
+            for (int i = 0; i < _hostSeats.Count; i++)
+            {
+                if (IsVocalSeat(_hostSeats[i])) count++;
+            }
+            return count;
+        }
+
+        private int CountRemoteVocalSeats(NetPeerId? excludePeer)
+        {
+            int count = 0;
+            foreach (var p in _peers.Values)
+            {
+                if (excludePeer.HasValue && p.PeerId == excludePeer.Value) continue;
+                for (int i = 0; i < p.Seats.Count; i++)
+                {
+                    if (IsVocalSeat(p.Seats[i])) count++;
+                }
+            }
+            return count;
+        }
+
         public void SetHostSeats(IReadOnlyList<NetSeatDescriptor> seats)
         {
             _hostSeats.Clear();
+            int existingRemoteVocals = CountRemoteVocalSeats(excludePeer: null);
+            int acceptedHostVocals = 0;
+            bool rejectedExcessVocal = false;
+
             for (int i = 0; i < seats.Count && _hostSeats.Count < OnlineProtocolConstants.MAX_TOTAL_SEATS; i++)
             {
                 var copy = seats[i].Clone();
+                if (IsVocalSeat(copy))
+                {
+                    if (existingRemoteVocals + acceptedHostVocals >= OnlineProtocolConstants.MAX_SIMULTANEOUS_VOCALISTS)
+                    {
+                        rejectedExcessVocal = true;
+                        continue;
+                    }
+                    acceptedHostVocals++;
+                }
+
                 copy.OwnerPeerId = NetPeerId.Host.Value;
                 if (copy.SeatId == 0)
                 {
@@ -230,6 +275,11 @@ namespace YARG.Core.Networking.Session
                 }
 
                 _hostSeats.Add(copy);
+            }
+
+            if (rejectedExcessVocal)
+            {
+                OnNotice?.Invoke(OnlineProtocolConstants.MAX_VOCALISTS_NOTICE, true);
             }
 
             BroadcastLobbyState();
@@ -1551,14 +1601,35 @@ namespace YARG.Core.Networking.Session
                 if (p.PeerId != state.PeerId) existingOtherSeats += p.Seats.Count;
             }
 
+            int existingOtherVocals = CountHostVocalSeats() + CountRemoteVocalSeats(excludePeer: state.PeerId);
+            int acceptedPeerVocals = 0;
+            bool rejectedExcessVocal = false;
+
             int allowed = Math.Max(0, OnlineProtocolConstants.MAX_TOTAL_SEATS - existingOtherSeats);
-            for (int i = 0; i < incoming.Count && i < allowed; i++)
+            for (int i = 0; i < incoming.Count && state.Seats.Count < allowed; i++)
             {
                 var seat = incoming[i].Clone();
+                if (IsVocalSeat(seat))
+                {
+                    if (existingOtherVocals + acceptedPeerVocals >= OnlineProtocolConstants.MAX_SIMULTANEOUS_VOCALISTS)
+                    {
+                        rejectedExcessVocal = true;
+                        continue;
+                    }
+                    acceptedPeerVocals++;
+                }
+
                 seat.OwnerPeerId = state.PeerId.Value;
                 seat.OptedIntoWager = state.WagerOptIn;
-                seat.SeatId = (i < oldIds.Count && oldIds[i] != 0) ? oldIds[i] : AllocateSeatId();
+                int assignedIndex = state.Seats.Count;
+                seat.SeatId = (assignedIndex < oldIds.Count && oldIds[assignedIndex] != 0) ? oldIds[assignedIndex] : AllocateSeatId();
                 state.Seats.Add(seat);
+            }
+
+            if (rejectedExcessVocal)
+            {
+                SendNoticeToPeer(state.PeerId, OnlineProtocolConstants.MAX_VOCALISTS_NOTICE, isWarning: true);
+                OnNotice?.Invoke(OnlineProtocolConstants.MAX_VOCALISTS_NOTICE, true);
             }
         }
 

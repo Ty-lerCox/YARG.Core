@@ -48,6 +48,31 @@ public class VocalChartSelectionTests
     }
 
     [Test]
+    public void GameplayResolutionAllowsSoloFallbackToFirstPopulatedHarmonyPart()
+    {
+        var chart = ChartWithParts();
+        chart.Vocals.Parts.Clear();
+
+        Assert.That(VocalChartSelector.TryResolveForGameplay(
+            chart, VocalChartSelection.Solo, out var resolvedRequest, out var effective), Is.True);
+        Assert.That(resolvedRequest, Is.EqualTo(VocalChartSelection.Harm1));
+        Assert.That(effective, Is.EqualTo(VocalChartSelection.Harm1));
+
+        chart.Harmony.Parts[0].NotePhrases.Clear();
+        Assert.That(VocalChartSelector.TryResolveForGameplay(
+            chart, VocalChartSelection.Solo, out resolvedRequest, out effective), Is.True);
+        Assert.That(resolvedRequest, Is.EqualTo(VocalChartSelection.Harm2));
+        Assert.That(effective, Is.EqualTo(VocalChartSelection.Harm2));
+
+        // When PART VOCALS exists, Solo stays Solo even when HARM1..3 also exist
+        chart.Vocals.Parts.Add(Part(false, 0));
+        Assert.That(VocalChartSelector.TryResolveForGameplay(
+            chart, VocalChartSelection.Solo, out resolvedRequest, out effective), Is.True);
+        Assert.That(resolvedRequest, Is.EqualTo(VocalChartSelection.Solo));
+        Assert.That(effective, Is.EqualTo(VocalChartSelection.Solo));
+    }
+
+    [Test]
     public void FixedPartCopiesExcludeOtherLyricsAndKeepSessionsIndependent()
     {
         var chart = ChartWithParts();

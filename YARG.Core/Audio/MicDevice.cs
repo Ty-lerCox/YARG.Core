@@ -75,6 +75,12 @@ namespace YARG.Core.Audio
         public bool IsMonitoring;
         public bool IsRecordingOutput;
 
+        /// <summary>
+        /// Optional per-rig calibrated sensitivity threshold override (in YARG calibrated dB)
+        /// for Bleed Guard (Noise Gate). When null, falls back to the global MicrophoneSensitivity setting.
+        /// </summary>
+        public float? CustomSensitivityDb { get; set; }
+
         protected MicDevice(string displayName)
         {
             DisplayName = displayName;

@@ -24,6 +24,86 @@ namespace YARG.Core.Chart
                 requested == VocalChartSelection.Harmonies && song.HasInstrument(Instrument.Vocals), out effective);
         }
 
+        /// <summary>
+        /// Gameplay resolution helper that preserves upstream TryResolve rules while allowing
+        /// Unison (Solo) sessions to fall back cleanly to HARM1 (or the first populated harmony part)
+        /// on Harmony-only songs where PART VOCALS is absent or empty.
+        /// </summary>
+        public static bool TryResolveForGameplay(
+            SongChart chart,
+            VocalChartSelection requested,
+            out VocalChartSelection resolvedRequest,
+            out VocalChartSelection effective)
+        {
+            if (TryResolve(chart, requested, out effective))
+            {
+                resolvedRequest = requested;
+                return true;
+            }
+
+            if (requested == VocalChartSelection.Solo)
+            {
+                ReadOnlySpan<VocalChartSelection> fallbacks = stackalloc VocalChartSelection[]
+                {
+                    VocalChartSelection.Harm1,
+                    VocalChartSelection.Harm2,
+                    VocalChartSelection.Harm3,
+                    VocalChartSelection.Harmonies,
+                };
+
+                for (int i = 0; i < fallbacks.Length; i++)
+                {
+                    if (HasContent(chart, fallbacks[i]))
+                    {
+                        resolvedRequest = fallbacks[i];
+                        effective = fallbacks[i];
+                        return true;
+                    }
+                }
+            }
+
+            resolvedRequest = default;
+            effective = default;
+            return false;
+        }
+
+        public static bool TryResolveForGameplay(
+            SongEntry song,
+            VocalChartSelection requested,
+            out VocalChartSelection resolvedRequest,
+            out VocalChartSelection effective)
+        {
+            if (TryResolve(song, requested, out effective))
+            {
+                resolvedRequest = requested;
+                return true;
+            }
+
+            if (requested == VocalChartSelection.Solo && song.HasInstrument(Instrument.Harmony))
+            {
+                ReadOnlySpan<VocalChartSelection> fallbacks = stackalloc VocalChartSelection[]
+                {
+                    VocalChartSelection.Harm1,
+                    VocalChartSelection.Harm2,
+                    VocalChartSelection.Harm3,
+                    VocalChartSelection.Harmonies,
+                };
+
+                for (int i = 0; i < fallbacks.Length; i++)
+                {
+                    if (TryResolve(song, fallbacks[i], out effective))
+                    {
+                        resolvedRequest = fallbacks[i];
+                        return true;
+                    }
+                }
+            }
+
+            resolvedRequest = default;
+            effective = default;
+            return false;
+        }
+
         private static bool Resolve(VocalChartSelection requested, bool available, bool soloAvailable,
             out VocalChartSelection effective)
         {
