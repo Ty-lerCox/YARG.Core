@@ -459,8 +459,8 @@ namespace YARG.Core.Chart
             var mergedLyrics = new List<LyricEvent>();
             var otherWordIdx = 0;
 
-            var mainPhraseWords = LyricWord.FromLyricEvents(mainPhrase.Lyrics.Where(lyric => !lyric.HarmonyHidden).ToList());
-            var otherPhraseWords = LyricWord.FromLyricEvents(otherPhrase.Lyrics.Where(lyric => !lyric.HarmonyHidden).ToList());
+            var mainPhraseWords = LyricWord.FromLyricEvents(mainPhrase.Lyrics);
+            var otherPhraseWords = LyricWord.FromLyricEvents(otherPhrase.Lyrics);
 
             if (mainPhraseWords.Count == 0 && otherPhraseWords.Count == 0)
             {

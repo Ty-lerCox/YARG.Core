@@ -91,11 +91,19 @@ namespace YARG.Core.Engine
         public bool IsWaitCountdownActive { get; protected set; }
         public bool IsStarPowerInputActive { get; protected set; }
 
+        public bool IsScoringFrozen { get; private set; }
+
+        public void FreezeScoring()
+        {
+            IsScoringFrozen = true;
+            BaseStats.PendingScore = 0;
+        }
+
         public int CurrentCodaBonus
         {
             get
             {
-                if (Codas.Count == 0 || CurrentCodaIndex >= Codas.Count)
+                if (IsScoringFrozen || Codas.Count == 0 || CurrentCodaIndex >= Codas.Count)
                 {
                     return 0;
                 }
@@ -475,6 +483,11 @@ namespace YARG.Core.Engine
 
         protected void AddBandBonus(int points)
         {
+            if (IsScoringFrozen)
+            {
+                return;
+            }
+
             if (BandContainer == null)
             {
                 BaseStats.BandBonusScore += BaseStats.BandBonusMultiplier * points;
@@ -711,7 +724,7 @@ namespace YARG.Core.Engine
 
         public void AwardCodaBonus(bool success)
         {
-            if (success)
+            if (success && !IsScoringFrozen)
             {
                 BaseStats.CodaBonuses += CurrentCodaBonus;
             }

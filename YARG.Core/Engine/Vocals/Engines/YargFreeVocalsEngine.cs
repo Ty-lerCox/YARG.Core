@@ -40,6 +40,13 @@ namespace YARG.Core.Engine.Vocals.Engines
         // Bitmask of parts that the single mic is hitting this tick
         public uint SingleMicHittingParts { get; private set; }
 
+        /// <summary>
+        /// Bitmask of harmony parts (bit 0 = HARM1, bit 1 = HARM2, bit 2 = HARM3) this mic is allowed to match.
+        /// Defaults to <see cref="uint.MaxValue"/> (RB3 any-mic-plays-any-harmony-part); setting <c>1u &lt;&lt; part</c>
+        /// locks this mic strictly to its assigned harmony part.
+        /// </summary>
+        public uint AllowedPartsMask { get; set; } = uint.MaxValue;
+
         // Store reference to all parts for hit testing
         protected readonly IReadOnlyList<VocalsPart> _allParts;
         private readonly int _botPartIndex;
@@ -270,6 +277,11 @@ namespace YARG.Core.Engine.Vocals.Engines
             // Accumulate hits for all parts to feed the HUD's HARM1/2/3 %
             for (int partIndex = 0; partIndex < _allParts.Count; partIndex++)
             {
+                if ((AllowedPartsMask & (1u << partIndex)) == 0u)
+                {
+                    continue;
+                }
+
                 foreach (var partPhrase in _allParts[partIndex].NotePhrases)
                 {
                     foreach (var note in partPhrase.PhraseParentNote.ChildNotes)

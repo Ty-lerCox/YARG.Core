@@ -241,7 +241,10 @@ namespace YARG.Core.Engine.ProGuitar
                 i--;
 
                 double finalScore = CalculateSustainPoints(ref sustain, CurrentTick);
-                EngineStats.CommittedScore += (int) Math.Ceiling(finalScore);
+                if (!IsScoringFrozen)
+                {
+                    EngineStats.CommittedScore += (int) Math.Ceiling(finalScore);
+                }
                 OnSustainEnd?.Invoke(sustain.Note, CurrentTime, sustain.HasFinishedScoring);
             }
 
@@ -259,6 +262,11 @@ namespace YARG.Core.Engine.ProGuitar
 
         protected override void AddScore(ProGuitarNote note)
         {
+            if (IsScoringFrozen)
+            {
+                return;
+            }
+
             int notePoints = POINTS_PER_NOTE * (1 + note.ChildNotes.Count);
             EngineStats.NoteScore += notePoints;
             AddScore(notePoints);

@@ -298,6 +298,28 @@ namespace YARG.Core.Engine.Vocals.Engines
 
         public IReadOnlyList<YargFreeVocalsEngine> SubEngines => _subEngines;
 
+        private uint _allowedPartsMask = uint.MaxValue;
+
+        /// <summary>
+        /// Bitmask of harmony parts (bit 0 = HARM1, bit 1 = HARM2, bit 2 = HARM3) this coordinator's mics
+        /// are permitted to match and score. Defaults to <see cref="uint.MaxValue"/> (RB3 any-mic-plays-any-part).
+        /// </summary>
+        public uint AllowedPartsMask
+        {
+            get => _allowedPartsMask;
+            set
+            {
+                _allowedPartsMask = value;
+                if (_subEngines != null)
+                {
+                    for (int i = 0; i < _subEngines.Length; i++)
+                    {
+                        _subEngines[i].AllowedPartsMask = value;
+                    }
+                }
+            }
+        }
+
         /// <summary>
         /// The harmony part index the primary mic is currently matching (0=HARM1, 1=HARM2,
         /// 2=HARM3). Drives particle/trail color in the HUD. For ambiguous matches (multiple
@@ -397,6 +419,15 @@ namespace YARG.Core.Engine.Vocals.Engines
         {
             int part = GetMicDisplayPart(micIndex);
             return part < 0 ? null : _micMatchedNotesThisFrame[micIndex, part];
+        }
+
+        public VocalNote? GetMicMatchedNoteForPart(int micIndex, int partIndex)
+        {
+            if (micIndex < 0 || micIndex >= _micCount || partIndex < 0 || partIndex >= _allParts.Length)
+            {
+                return null;
+            }
+            return _micMatchedNotesThisFrame[micIndex, partIndex];
         }
 
         public float GetMicPitch(int micIndex)
@@ -914,6 +945,125 @@ namespace YARG.Core.Engine.Vocals.Engines
                     PhraseTicksHit = newHit;
                 }
             }
+        }
+
+        /// <summary>
+        /// Jointly allocates conserved direct + ambiguous unison credit across multiple local
+        /// <see cref="PartyVocalsCoordinatorEngine"/> instances (e.g. Dual Vocals with 2 separate
+        /// seated profiles in RB3 Any-Mic-Any-Part mode) so 2 singers on unison fill 2 parts,
+        /// 1 singer on unison fills 1 part without double-counting, and distinct harmony parts combine cleanly.
+        /// </summary>
+        public static bool TryCombineMetersAcrossCoordinators(
+            IReadOnlyList<PartyVocalsCoordinatorEngine> coordinators,
+            Span<double> combinedMeters)
+        {
+            combinedMeters.Clear();
+            if (coordinators == null || coordinators.Count == 0)
+            {
+                return false;
+            }
+
+            PartyVocalsCoordinatorEngine? reference = null;
+            for (int c = 0; c < coordinators.Count; c++)
+            {
+                var cand = coordinators[c];
+                if (cand != null && cand.PhraseTicksTotal.HasValue && cand.PhraseTicksTotal.Value > 0)
+                {
+                    reference = cand;
+                    break;
+                }
+            }
+
+            if (reference == null)
+            {
+                return false;
+            }
+
+            int partCount = Math.Min(reference._phraseTicksTotalPerPart.Length, combinedMeters.Length);
+            int targetNoteIndex = reference.NoteIndex;
+            int bucketLen = reference._ambiguityBuckets.Length;
+
+            Span<double> credited = stackalloc double[partCount];
+            Span<double> bucketsCopy = stackalloc double[bucketLen];
+            Span<double> maxPerMicBucket = stackalloc double[bucketLen];
+
+            for (int c = 0; c < coordinators.Count; c++)
+            {
+                var eng = coordinators[c];
+                if (eng == null || eng.NoteIndex != targetNoteIndex || !eng.PhraseTicksTotal.HasValue)
+                {
+                    continue;
+                }
+
+                for (int j = 0; j < partCount && j < eng._harmDirectTicks.Length; j++)
+                {
+                    credited[j] += eng._harmDirectTicks[j];
+                }
+
+                for (int s = 0; s < bucketLen && s < eng._ambiguityBuckets.Length; s++)
+                {
+                    bucketsCopy[s] += eng._ambiguityBuckets[s];
+                    for (int m = 0; m < eng._micCount; m++)
+                    {
+                        double v = eng._bucketPerMic[m, s];
+                        if (v > maxPerMicBucket[s])
+                        {
+                            maxPerMicBucket[s] = v;
+                        }
+                    }
+                }
+            }
+
+            for (int j = 0; j < partCount; j++)
+            {
+                uint cap = reference._phraseTicksTotalPerPart[j];
+                credited[j] = cap == 0 ? 0 : Math.Min(credited[j], cap);
+            }
+
+            Span<double> receivedFromBucket = stackalloc double[partCount];
+            foreach (int S in reference._bucketOrder)
+            {
+                if (S >= bucketLen || bucketsCopy[S] <= 0) continue;
+                double perMicCap = maxPerMicBucket[S];
+                if (perMicCap <= 0) continue;
+
+                receivedFromBucket.Clear();
+                while (bucketsCopy[S] > 0)
+                {
+                    int chosen = -1;
+                    double chosenCredited = -1;
+                    for (int j = 0; j < partCount; j++)
+                    {
+                        if ((S & (1 << j)) == 0) continue;
+                        uint cap = reference._phraseTicksTotalPerPart[j];
+                        if (cap == 0 || credited[j] >= cap) continue;
+                        if (receivedFromBucket[j] >= perMicCap) continue;
+                        if (credited[j] > chosenCredited)
+                        {
+                            chosenCredited = credited[j];
+                            chosen = j;
+                        }
+                    }
+
+                    if (chosen < 0) break;
+
+                    double remainingCapacity = reference._phraseTicksTotalPerPart[chosen] - credited[chosen];
+                    double remainingPerMicCap = perMicCap - receivedFromBucket[chosen];
+                    double transfer = Math.Min(Math.Min(bucketsCopy[S], remainingCapacity), remainingPerMicCap);
+                    if (transfer <= 0) break;
+                    credited[chosen] += transfer;
+                    bucketsCopy[S] -= transfer;
+                    receivedFromBucket[chosen] += transfer;
+                }
+            }
+
+            for (int j = 0; j < partCount; j++)
+            {
+                uint cap = reference._phraseTicksTotalPerPart[j];
+                combinedMeters[j] = cap == 0 ? 0 : credited[j] / cap;
+            }
+
+            return true;
         }
 
         private static int[] ComputeBucketOrder(int partCount)

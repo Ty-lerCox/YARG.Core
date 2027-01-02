@@ -44,7 +44,10 @@ namespace YARG.Core.Game
         internal bool HasUnifiedVocalInstrument => GameMode == GameMode.Vocals &&
             CurrentInstrument == Instrument.PartyVocals && VocalBindingOrigin.HasValue;
 
+        public const int DEFAULT_VOCAL_SCROLL_SPEED_MS = 2300;
+
         public float NoteSpeed;
+        public int VocalScrollSpeedMs = DEFAULT_VOCAL_SCROLL_SPEED_MS;
         public float HighwayLength;
 
         public bool LeftyFlip;
@@ -220,6 +223,7 @@ namespace YARG.Core.Game
             Name = "Default";
             GameMode = GameMode.FiveFretGuitar;
             NoteSpeed = 6;
+            VocalScrollSpeedMs = DEFAULT_VOCAL_SCROLL_SPEED_MS;
             HighwayLength = 1;
             LeftyFlip = false;
             CanControlMenus = true;

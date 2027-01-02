@@ -461,6 +461,11 @@ namespace YARG.Core.Engine.Drums
 
         protected override void AddScore(DrumNote note)
         {
+            if (IsScoringFrozen)
+            {
+                return;
+            }
+
             int pointsPerNote = GetPointsPerNote();
             AddScore(pointsPerNote);
             EngineStats.NoteScore += pointsPerNote;

@@ -158,6 +158,7 @@ namespace YARG.Core.IO.Ini
                 //{ "scores",                               new("scores", ModifierType.String) },
                 //{ "scores_ext",                           new("scores_ext", ModifierType.String) },
                 { "song_length",                          new("song_length", ModifierType.Int64) },
+                { "song_scroll_speed",                    new("song_scroll_speed", ModifierType.Int32) },
                 { "star_power_note",                      new("multiplier_note", ModifierType.Int32) },
                 { "sub_genre",                            new("sub_genre", ModifierType.String) },
                 { "sub_playlist",                         new("sub_playlist", ModifierType.String) },

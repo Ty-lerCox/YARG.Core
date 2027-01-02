@@ -578,10 +578,21 @@ namespace YARG.Core.Song
                 metadata.VocalCharacterHint = vocalCharacterHint;
             }
 
-            if (modifiers.Extract("vocal_scroll_speed", out short vocalScrollSpeed))
+            if (modifiers.Extract("vocal_scroll_speed", out short vocalScrollSpeed) && vocalScrollSpeed > 0)
             {
-                // INI vocal scroll speed is interpreted as a percentage
-                metadata.VocalScrollSpeedScalingFactor = vocalScrollSpeed / 100f;
+                // Standard YARG INI vocal_scroll_speed is a percentage (e.g. 100), whereas RB ms values are >= 500
+                metadata.VocalScrollSpeedScalingFactor = vocalScrollSpeed >= 500
+                    ? 2300f / vocalScrollSpeed
+                    : vocalScrollSpeed / 100f;
+            }
+
+            if (modifiers.Extract("song_scroll_speed", out int songScrollSpeed) &&
+                songScrollSpeed > 0 &&
+                metadata.VocalScrollSpeedScalingFactor == null &&
+                songScrollSpeed != 2300)
+            {
+                // Rock Band .dta / Onyx song.ini song_scroll_speed in milliseconds (2300 = normal; lower = faster)
+                metadata.VocalScrollSpeedScalingFactor = 2300f / songScrollSpeed;
             }
 
             if (modifiers.Extract("vocal_gender", out string vocalGender))

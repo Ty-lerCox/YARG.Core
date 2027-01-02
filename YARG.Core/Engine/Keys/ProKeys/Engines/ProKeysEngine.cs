@@ -244,6 +244,11 @@ namespace YARG.Core.Engine.Keys
 
         protected override void AddScore(ProKeysNote note)
         {
+            if (IsScoringFrozen)
+            {
+                return;
+            }
+
             AddScore(POINTS_PER_PRO_KEYS_NOTE);
             EngineStats.NoteScore += POINTS_PER_PRO_KEYS_NOTE;
         }

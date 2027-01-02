@@ -871,6 +871,11 @@ namespace YARG.Core.Engine
 
         protected void AddScore(int score)
         {
+            if (IsScoringFrozen)
+            {
+                return;
+            }
+
             int scoreMultiplier = score * EngineStats.ScoreMultiplier;
 
             // scoreMultiplier includes combo+star power score
@@ -984,9 +989,12 @@ namespace YARG.Core.Engine
                         YargLogger.LogFormatTrace("Finished scoring sustain ({0}) at {1} (dropped: {2}, burst: {3})",
                             sustain.Note.Tick, CurrentTime, dropped, isBurst);
 
-                        CommitSustainPoints(ref sustain, sustainTick);
+                        if (!IsScoringFrozen)
+                        {
+                            CommitSustainPoints(ref sustain, sustainTick);
+                        }
                     }
-                    else
+                    else if (!IsScoringFrozen)
                     {
                         double score = CalculateSustainPoints(ref sustain, sustainTick);
 
@@ -1006,7 +1014,10 @@ namespace YARG.Core.Engine
                 }
             }
 
-            UpdateStars();
+            if (!IsScoringFrozen)
+            {
+                UpdateStars();
+            }
         }
 
         protected virtual void StartSustain(TNoteType note)
@@ -1068,6 +1079,11 @@ namespace YARG.Core.Engine
 
         private void AddSustainScore(int points)
         {
+            if (IsScoringFrozen)
+            {
+                return;
+            }
+
             AddScore(points);
 
             // SustainPoints must include the multiplier, but NOT the star power multiplier
@@ -1378,7 +1394,7 @@ namespace YARG.Core.Engine
 
             double soloPercentage = currentSolo.NotesHit / (double) currentSolo.NoteCount;
 
-            if (soloPercentage < 0.6)
+            if (IsScoringFrozen || soloPercentage < 0.6)
             {
                 currentSolo.SoloBonus = 0;
             }

@@ -192,6 +192,11 @@ namespace YARG.Core.Engine.Keys
 
         protected override void AddScore(GuitarNote note)
         {
+            if (IsScoringFrozen)
+            {
+                return;
+            }
+
             AddScore(POINTS_PER_NOTE);
             EngineStats.NoteScore += POINTS_PER_NOTE;
         }

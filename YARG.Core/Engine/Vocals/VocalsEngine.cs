@@ -325,6 +325,11 @@ namespace YARG.Core.Engine.Vocals
 
         protected override void AddScore(VocalNote note)
         {
+            if (IsScoringFrozen)
+            {
+                return;
+            }
+
             if (note.IsPercussion)
             {
                 AddScore(POINTS_PER_PERCUSSION);

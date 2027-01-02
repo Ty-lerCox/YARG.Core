@@ -90,8 +90,25 @@ namespace YARG.Core.Engine
         public event HappinessOverThreshold? OnHappinessOverThreshold;
         public event HappinessUnderThreshold? OnHappinessUnderThreshold;
 
+        private bool _pinnedEmptyAfterFail;
+        public bool IsPinnedEmptyAfterFail => _pinnedEmptyAfterFail;
+
+        public void EnterPostFailFreePlay()
+        {
+            _pinnedEmptyAfterFail = true;
+            _playerFailed = false;
+            _happinessAdjustment = 0f;
+            foreach (var container in _allEngines)
+            {
+                container.PinEmptyForFreePlay();
+            }
+
+            OnPlayerRevived?.Invoke();
+        }
+
         public void InitializeHappiness(bool noFail)
         {
+            _pinnedEmptyAfterFail = false;
             _noFail = noFail;
             _playerFailed = false;
             foreach (var container in _allEngines)
@@ -151,6 +168,11 @@ namespace YARG.Core.Engine
 
         private bool UpdateHappiness()
         {
+            if (_pinnedEmptyAfterFail)
+            {
+                return false;
+            }
+
             double currentTime = _lastUpdateTime;
             // Get current engine time
             foreach (var engine in Engines)
@@ -220,6 +242,11 @@ namespace YARG.Core.Engine
 
         private float GetAverageHappiness()
         {
+            if (_pinnedEmptyAfterFail)
+            {
+                return 0.0f;
+            }
+
             if (_useOnlineAuthoritativeHappiness)
             {
                 return _onlineAuthoritativeHappiness;
@@ -278,6 +305,16 @@ namespace YARG.Core.Engine
                 EngineManager.ReviveIfNobodyFailed();
             }
 
+            public virtual void PinEmptyForFreePlay()
+            {
+                ThisPlayerFailed = false;
+                NearFail = false;
+                Happiness = 0.0f;
+                BaseEngine.FreezeScoring();
+                BaseEngine.PlayerHasRevived();
+                InvokeHappinessOverFail();
+            }
+
             protected void OnVocalPhraseHit(double hitPercentAfterParams, bool fullPoints, bool isLastPhrase)
             {
                 hitPercentAfterParams = Math.Clamp(hitPercentAfterParams, 0.0, 1.0);
@@ -305,6 +342,12 @@ namespace YARG.Core.Engine
 
             protected void AddHappiness(float delta)
             {
+                if (EngineManager._pinnedEmptyAfterFail)
+                {
+                    Happiness = 0.0f;
+                    return;
+                }
+
                 Happiness = Math.Clamp(Happiness + delta, HAPPINESS_MINIMUM, 1f);
                 if (Happiness < HAPPINESS_NEAR_FAIL_THRESHOLD && !NearFail)
                 {
